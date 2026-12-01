@@ -1,0 +1,58 @@
+"""Single source of truth for data locations.
+
+Every script gets paths from here, never from hard-coded strings, so the same code
+runs unchanged on the demo data and on the real ulcer data.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+import yaml
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_CONFIG = REPO_ROOT / "configs" / "paths.yaml"
+
+
+@dataclass(frozen=True)
+class Paths:
+    dataset: str
+    images_dir: Path
+    annotations_json: Path
+    imagewise_csv: Path
+    patientwise_csv: Path
+    derived_root: Path
+
+    def check(self) -> None:
+        """Fail loudly if raw inputs are missing or data would land inside the repo."""
+        missing = [
+            str(p)
+            for p in (self.images_dir, self.annotations_json, self.imagewise_csv, self.patientwise_csv)
+            if not p.exists()
+        ]
+        if missing:
+            raise FileNotFoundError("Missing raw inputs:\n  " + "\n  ".join(missing))
+        for name in ("images_dir", "annotations_json", "imagewise_csv", "patientwise_csv", "derived_root"):
+            p = getattr(self, name)
+            if p.is_relative_to(REPO_ROOT):
+                raise ValueError(f"{name}={p} is inside the repo; data must live outside it (CLAUDE.md §5).")
+
+
+def load_paths(config: str | Path = DEFAULT_CONFIG) -> Paths:
+    config = Path(config)
+    if not config.exists():
+        raise FileNotFoundError(f"{config} not found. Copy configs/paths.example.yaml to configs/paths.yaml.")
+    cfg = yaml.safe_load(config.read_text())
+
+    def p(s: str) -> Path:
+        return Path(s).expanduser().resolve()
+
+    raw = cfg["raw"]
+    return Paths(
+        dataset=cfg["dataset"],
+        images_dir=p(raw["images_dir"]),
+        annotations_json=p(raw["annotations_json"]),
+        imagewise_csv=p(raw["imagewise_csv"]),
+        patientwise_csv=p(raw["patientwise_csv"]),
+        derived_root=p(cfg["derived_root"]),
+    )

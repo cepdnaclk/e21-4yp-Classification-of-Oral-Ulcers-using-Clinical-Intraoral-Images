@@ -1,0 +1,59 @@
+# ---------------------------------------------------------------
+# DATA MUST NEVER BE COMMITTED (CLAUDE.md §5).
+# Data lives outside the repo and is referenced via configs/paths.yaml.
+# These rules are a second line of defence in case a file is copied in.
+# ---------------------------------------------------------------
+
+# Local machine paths (copy from paths.example.yaml)
+configs/paths.yaml
+
+# Data / derived data / run outputs, if ever created inside the repo
+data/
+data_*/
+derived/
+outputs/
+runs/
+checkpoints/
+wandb/
+lightning_logs/
+
+# Images and masks
+*.jpg
+*.jpeg
+*.JPG
+*.JPEG
+*.png
+*.PNG
+*.tif
+*.tiff
+*.bmp
+*.heic
+*.HEIC
+*.webp
+
+# Annotation exports and tabular data (manifests, splits, metadata).
+# Whitelist deliberately with `git add -f` only after checking that the file
+# contains no patient data and that the dataset licence allows it.
+*.json
+*.csv
+*.xlsx
+*.xls
+
+# Arrays, model weights
+*.npy
+*.npz
+*.pt
+*.pth
+*.ckpt
+*.onnx
+*.safetensors
+*.h5
+
+# Python / tooling
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ipynb_checkpoints/
+*.egg-info/
+.DS_Store
