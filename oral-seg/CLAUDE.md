@@ -37,7 +37,9 @@ still unconfirmed). Classification is NOT my part — segmentation is binary.
   pipeline end to end before the real data arrives.
 - Demo plan progress: Step 1 (setup) done. Step 2 (inspect data) done —
   scripts/inspect_data.py, report in <derived_root>/reports/step02_inspect.txt.
-  Next: Step 3 (manifest_v0.csv).
+  Step 3 (manifest) done — scripts/build_manifest_demo.py ->
+  <derived_root>/manifest/manifest_v0.csv (3,000 rows, all include=True).
+  Next: Step 4 (polygons -> masks).
 - Local paths: raw data in ~/Documents/fyp/ (Images/, Annotation.json, two CSVs);
   derived outputs in ~/oral-seg-derived/. Set in configs/paths.yaml (git-ignored).
 - All .csv/.json are git-ignored by default; the demo manifest stays out of Git
@@ -78,7 +80,16 @@ Verified on the local copy (Step 2, scripts/inspect_data.py):
   Probably the collection source. Shortcut-learning risk; tell the classification members.
 - Lesion size (polygon area): median 2.6% of image, p5 0.2%. At 512 letterbox:
   170 lesions < 300 px, 12 < 50 px.
-- One Benign image: CSV says 2 lesions, JSON has 3. Check it in Step 5 overlays.
+- One Benign image: CSV says 2 lesions, JSON has 3, AND it has no oral cavity polygon.
+  Likely the cavity polygon was labelled as Lesion. Check in Step 5 overlays; if
+  confirmed it would put a whole-mouth region into the lesion mask.
+- Device (EXIF) is confounded with class: samsung SM-A225F = 218/219 Healthy; 33 images
+  have no EXIF device/date. Capture years 2018-2023. Risk: FP rate on normal images may
+  look better than it is (model can learn "this camera = empty mask"). Report FP on
+  normal images by device in Step 9.
+- Demo manifest mapping: level1_label = normal (Healthy) / NA (OCA, OPMD, Benign) —
+  demo classes are NOT mapped onto ulcer classes. annotation_status = external.
+  quality_flag = unchecked. visit_id and duplicate_group = NA (not available).
 - CSV column `'Chewing_Betel_Quid '` has a trailing space.
 
 Constraints on using it:
