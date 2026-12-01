@@ -35,6 +35,13 @@ still unconfirmed). Classification is NOT my part — segmentation is binary.
 - No experiments have been run. Nothing below is a result.
 - Working now on a DEMO run using Devindi's dataset to build and debug the
   pipeline end to end before the real data arrives.
+- Demo plan progress: Step 1 (setup) done. Step 2 (inspect data) done —
+  scripts/inspect_data.py, report in <derived_root>/reports/step02_inspect.txt.
+  Next: Step 3 (manifest_v0.csv).
+- Local paths: raw data in ~/Documents/fyp/ (Images/, Annotation.json, two CSVs);
+  derived outputs in ~/oral-seg-derived/. Set in configs/paths.yaml (git-ignored).
+- All .csv/.json are git-ignored by default; the demo manifest stays out of Git
+  (permission is local-only). Real-data manifest: decide later, add with `git add -f`.
 
 ## 3. Demo dataset (development only)
 
@@ -50,8 +57,29 @@ Verified facts from the paper:
 - Blurred/unfocused images were filtered out by the authors
 - Polygon annotations (oral cavity + lesions), COCO JSON, made in the OASIS Annotator
 - Multiple lesions: only lesions matching the image's own category were annotated
-- Filenames encode patient and image ID (z_xxx_yy.jpg)
 - Local copy: annotations are in ONE JSON file for all 3,000 images
+
+Verified on the local copy (Step 2, scripts/inspect_data.py):
+- Filenames are `X-p-i.jpg` (prefix C/K/N/R/S); C images have 4 parts (`C-p-q-i.jpg`).
+  patient_id = first two parts (e.g. `R-12`). Confirmed: all 714 patients in
+  Patientwise_Data.csv match, and per-patient image counts match `Image Count` 714/714.
+- Folder, JSON and Imagewise_Data.csv agree exactly on the 3,000 image names.
+- Class counts match the paper exactly (OCA 129, OPMD 1394, Benign 748, Healthy 729).
+- JSON categories: 1 = Lesion (3,358 polygons), 2 = Oral Cavity (3,000 polygons).
+  Oral cavity polygons EXIST, so three-variant A and C are possible on the demo data.
+  One Benign image has no cavity polygon; one OPMD image has two.
+- All 729 Healthy images have 0 lesion polygons; every non-Healthy image has >=1.
+  On THIS dataset, no lesion polygon = Healthy = empty mask.
+- 145 images have EXIF rotation (140 x orientation 6, 3 x 8, 2 x 3). Polygons are in
+  the EXIF-UPRIGHT frame, so load with oralseg.io.load_image (applies EXIF).
+- 193 of 714 patients have images in more than one Category, so a patient-level
+  stratification label must be chosen for the split (see §10).
+- Image-name prefix is strongly confounded with class (C = 253/254 Healthy).
+  Probably the collection source. Shortcut-learning risk; tell the classification members.
+- Lesion size (polygon area): median 2.6% of image, p5 0.2%. At 512 letterbox:
+  170 lesions < 300 px, 12 < 50 px.
+- One Benign image: CSV says 2 lesions, JSON has 3. Check it in Step 5 overlays.
+- CSV column `'Chewing_Betel_Quid '` has a trailing space.
 
 Constraints on using it:
 - Its classes are NOT our ulcer classes. Any score obtained here is a PIPELINE TEST
@@ -209,7 +237,15 @@ wd 1e-4, batch 8, up to ~100 epochs with early stopping on validation Dice (pati
 - In the demo JSON, images with no annotation are NOT automatically healthy. Healthy =
   empty mask; unannotated = exclude from segmentation training. Cross-check with the
   category CSV before assuming.
-- Three-variant A and C require oral cavity polygons. Confirm they exist in the JSON.
+- Three-variant A and C require oral cavity polygons. VERIFIED: they exist in the demo
+  JSON. Still unknown for our real data (see §10 item 6).
+- Demo JSON is non-standard COCO: `segmentation` is a FLAT [x,y,...] list (not a list
+  of polygons), and `images` has no width/height. pycocotools may misread it; take
+  image sizes from the files after EXIF transposition.
+- Demo JSON `area` field is unreliable: it matches neither polygon nor bbox area.
+  Never use it; compute polygon area yourself.
+- Do not use the COCO `area` field or a guess to set the minimum component size in
+  post-processing; use the measured lesion-size distribution (Step 2 report §6b).
 - For variant C use two sigmoid output channels, not softmax — a pixel can be both
   cavity and lesion.
 
@@ -226,6 +262,8 @@ wd 1e-4, batch 8, up to ~100 epochs with early stopping on validation Dice (pati
 9. Supervisor: approved compute location for real patient data (university GPU vs cloud).
 10. Unknown: per-class patient counts — decides single split vs grouped cross-validation
     (rule of thumb: fewer than ~15-20 patients in a class means cross-validation).
+11. Me: patient-level stratification label for the demo split — 193 patients span
+    more than one Category (e.g. most severe: OCA > OPMD > Benign > Healthy?).
 
 ## 11. How to work with me
 
