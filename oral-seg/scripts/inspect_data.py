@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import sys
 from collections import Counter
+from concurrent.futures import ProcessPoolExecutor
 from contextlib import redirect_stdout
 from pathlib import Path
 
@@ -20,7 +22,7 @@ import pandas as pd
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from oralseg.io import EXIF_ORIENTATION_TAG, SWAPS_WH  # noqa: E402
+from oralseg.io import EXIF_ORIENTATION_TAG, SWAPS_WH, load_image  # noqa: E402
 from oralseg.paths import load_paths  # noqa: E402
 
 IMG_EXT = {".jpg", ".jpeg", ".png"}
@@ -44,6 +46,23 @@ def polygons(seg) -> list[np.ndarray]:
     if seg and not isinstance(seg[0], (list, tuple)):
         seg = [seg]
     return [np.asarray(p, dtype=float).reshape(-1, 2) for p in seg]
+
+
+def header_and_decode(fp: Path) -> dict:
+    r = {"file_name": fp.name, "bytes": fp.stat().st_size}
+    try:
+        with Image.open(fp) as x:
+            r.update(raw_w=x.width, raw_h=x.height, mode=x.mode, fmt=x.format,
+                     exif=int(x.getexif().get(EXIF_ORIENTATION_TAG, 1) or 1))
+        r["ok"] = True
+    except Exception as e:  # noqa: BLE001
+        return {**r, "ok": False, "decode_error": type(e).__name__}
+    try:
+        load_image(fp)  # full pixel decode
+        r["decode_error"] = ""
+    except Exception as e:  # noqa: BLE001
+        r["decode_error"] = f"{type(e).__name__}: {e}"
+    return r
 
 
 def main() -> None:
@@ -148,23 +167,15 @@ def main() -> None:
 
     # ------------------------------------------------------------------ images
     h("5. IMAGES: size, EXIF orientation, readability (PRE-01)")
-    rows = []
-    for f in sorted(folder):
-        fp = P.images_dir / f
-        r = {"file_name": f, "bytes": fp.stat().st_size}
-        try:
-            with Image.open(fp) as x:
-                r.update(raw_w=x.width, raw_h=x.height, mode=x.mode, fmt=x.format,
-                         exif=int(x.getexif().get(EXIF_ORIENTATION_TAG, 1) or 1))
-            with Image.open(fp) as x:
-                x.verify()
-            r["ok"] = True
-        except Exception as e:  # noqa: BLE001
-            r.update(ok=False, err=type(e).__name__)
-        rows.append(r)
+    with ProcessPoolExecutor(max(1, (os.cpu_count() or 2) - 2)) as ex:
+        rows = list(ex.map(header_and_decode, [P.images_dir / f for f in sorted(folder)], chunksize=16))
     sz = pd.DataFrame(rows)
-    print("unreadable files:", int((~sz["ok"]).sum()))
+    print("header unreadable:", int((~sz["ok"]).sum()))
     sz = sz[sz["ok"]].copy()
+    bad = sz[sz["decode_error"] != ""]
+    print("FULL decode failures (header-only checks miss these):", len(bad))
+    for _, r in bad.iterrows():
+        print(f"   {r['file_name']}: {r['decode_error']}")
     swap = sz["exif"].isin(SWAPS_WH)
     sz["up_w"] = np.where(swap, sz["raw_h"], sz["raw_w"])
     sz["up_h"] = np.where(swap, sz["raw_w"], sz["raw_h"])

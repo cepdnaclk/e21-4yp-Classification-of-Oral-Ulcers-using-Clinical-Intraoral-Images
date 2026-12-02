@@ -38,8 +38,12 @@ still unconfirmed). Classification is NOT my part — segmentation is binary.
 - Demo plan progress: Step 1 (setup) done. Step 2 (inspect data) done —
   scripts/inspect_data.py, report in <derived_root>/reports/step02_inspect.txt.
   Step 3 (manifest) done — scripts/build_manifest_demo.py ->
-  <derived_root>/manifest/manifest_v0.csv (3,000 rows, all include=True).
-  Next: Step 4 (polygons -> masks).
+  <derived_root>/manifest/manifest_v0.csv (3,000 rows; 2,999 included, 1 excluded:
+  N-260-01.jpg truncated JPEG, bottom 223 rows missing).
+  Step 4 (masks) done — scripts/make_masks.py -> <derived_root>/masks_v0/
+  {lesion,cavity}/<image_id>.png + mask_stats_v0.csv, lesion_instances_v0.csv,
+  flagged_v0.csv (85 images to review in Step 5).
+  Next: Step 5 (overlays).
 - Local paths: raw data in ~/Documents/fyp/ (Images/, Annotation.json, two CSVs);
   derived outputs in ~/oral-seg-derived/. Set in configs/paths.yaml (git-ignored).
 - All .csv/.json are git-ignored by default; the demo manifest stays out of Git
@@ -91,6 +95,20 @@ Verified on the local copy (Step 2, scripts/inspect_data.py):
   demo classes are NOT mapped onto ulcer classes. annotation_status = external.
   quality_flag = unchecked. visit_id and duplicate_group = NA (not available).
 - CSV column `'Chewing_Betel_Quid '` has a trailing space.
+- N-260-01.jpg is a truncated JPEG (PIL verify() did NOT catch it; only a full decode
+  does). Excluded under the pre-written "unreadable" rule. load_image() stays strict —
+  never set PIL LOAD_TRUNCATED_IMAGES globally.
+- Lesion annotation geometry (Step 4, rules fixed before training):
+  * 6 degenerate lesion polygons (<3 distinct points / zero area = accidental clicks)
+    in 6 images are DROPPED. Without this, min "lesion" size was 1 px.
+  * 79 self-intersecting lesion polygons in 78 images. Even-odd filling dropped up to
+    ~70% of a lesion (R-166-02/03/04, R-159-07, R-193-03, N-099-01, N-142-01);
+    now filled as everything the outline encloses. Verify those 8 in Step 5.
+  * Mask convention: lesion PNG = instance ids 0..N (largest drawn first), cavity 0/1,
+    full upright resolution, lossless PNG. Binary target = mask > 0.
+- Lesions lie inside the oral cavity polygon almost always (p95 0.02% outside), except
+  N-226-01 (no cavity polygon; lesion area 57% of image), which supports the
+  "cavity labelled as lesion" hypothesis for that image.
 
 Constraints on using it:
 - Its classes are NOT our ulcer classes. Any score obtained here is a PIPELINE TEST

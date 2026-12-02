@@ -29,14 +29,16 @@ exif_orientation, note.
 from __future__ import annotations
 
 import json
+import os
 import sys
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import pandas as pd
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from oralseg.io import EXIF_ORIENTATION_TAG, SWAPS_WH  # noqa: E402
+from oralseg.io import EXIF_ORIENTATION_TAG, SWAPS_WH, load_image  # noqa: E402
 from oralseg.manifest import SCHEMA_COLUMNS, validate  # noqa: E402
 from oralseg.paths import load_paths  # noqa: E402
 
@@ -45,7 +47,7 @@ EXIF_IFD, DATETIME_ORIGINAL, MAKE, MODEL = 0x8769, 36867, 271, 272
 
 # Eligibility for LESION segmentation (variant B), fixed before any training.
 ELIGIBILITY = """
-  exclude if: image file unreadable
+  exclude if: image file unreadable (full decode fails, incl. truncated JPEG)
   exclude if: Category != Healthy and no lesion polygon   (unannotated != healthy)
   exclude if: Category == Healthy and has lesion polygon  (label/annotation conflict)
   keep, with note: JSON vs CSV lesion count disagree (JSON geometry is what is used)
@@ -70,6 +72,23 @@ def exif_fields(fp: Path) -> dict:
     return dict(width=w, height=h, exif_orientation=orient, device=device, capture_date=date)
 
 
+def read_one(fp: Path) -> dict:
+    """EXIF fields + a FULL decode. Header-only checks (PIL verify) miss truncated JPEGs."""
+    try:
+        r = {"file_name": fp.name, **exif_fields(fp)}
+    except Exception as e:  # noqa: BLE001
+        return {"file_name": fp.name, "readable": False, "read_error": type(e).__name__,
+                "width": 0, "height": 0, "exif_orientation": 0, "device": "NA", "capture_date": "NA"}
+    try:
+        h, w = load_image(fp).shape[:2]
+        assert (h, w) == (r["height"], r["width"]), "decoded size != EXIF-upright size"
+        r.update(readable=True, read_error="")
+    except Exception as e:  # noqa: BLE001
+        msg = "truncated" if "truncated" in str(e) else type(e).__name__
+        r.update(readable=False, read_error=msg)
+    return r
+
+
 def main() -> None:
     P = load_paths()
     P.check()
@@ -87,14 +106,8 @@ def main() -> None:
     df = im.merge(jimg, on="file_name", how="outer", validate="one_to_one", indicator=True)
     assert (df["_merge"] == "both").all(), "CSV and JSON image lists differ — rerun Step 2"
 
-    rows = []
-    for fn in df["file_name"]:
-        fp = P.images_dir / fn
-        try:
-            rows.append({"file_name": fn, "readable": True, **exif_fields(fp)})
-        except Exception:  # noqa: BLE001
-            rows.append({"file_name": fn, "readable": False, "width": 0, "height": 0,
-                         "exif_orientation": 0, "device": "NA", "capture_date": "NA"})
+    with ProcessPoolExecutor(max(1, (os.cpu_count() or 2) - 2)) as ex:
+        rows = list(ex.map(read_one, [P.images_dir / fn for fn in df["file_name"]], chunksize=16))
     df = df.merge(pd.DataFrame(rows), on="file_name", validate="one_to_one")
 
     m = pd.DataFrame({
@@ -123,7 +136,7 @@ def main() -> None:
     healthy = m["source_category"] == "Healthy"
     has_les = m["n_lesion_polygons"] > 0
     reason = pd.Series("", index=m.index)
-    reason[~df["readable"].values] = "unreadable"
+    reason[~df["readable"].values] = "unreadable_" + df.loc[~df["readable"], "read_error"].values
     reason[(reason == "") & ~healthy & ~has_les] = "lesion_class_without_lesion_polygon"
     reason[(reason == "") & healthy & has_les] = "healthy_with_lesion_polygon"
     m["exclude_reason"] = reason
