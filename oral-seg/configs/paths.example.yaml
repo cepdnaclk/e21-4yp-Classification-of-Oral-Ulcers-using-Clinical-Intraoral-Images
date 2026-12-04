@@ -1,0 +1,13 @@
+# Copy to configs/paths.yaml (git-ignored) and edit for your machine.
+# All data lives OUTSIDE the repo. `~` is expanded.
+
+dataset: demo_piyarathne2024   # development only; see CLAUDE.md §3
+
+raw:
+  images_dir: ~/path/to/Images                    # untouched originals, read-only
+  annotations_json: ~/path/to/Annotation.json     # COCO polygons, all images
+  imagewise_csv: ~/path/to/Imagewise_Data.csv
+  patientwise_csv: ~/path/to/Patientwise_Data.csv
+
+# Everything the pipeline generates (manifest, masks, splits, overlays, runs).
+derived_root: ~/path/to/oral-seg-derived
