@@ -43,7 +43,17 @@ still unconfirmed). Classification is NOT my part — segmentation is binary.
   Step 4 (masks) done — scripts/make_masks.py -> <derived_root>/masks_v0/
   {lesion,cavity}/<image_id>.png + mask_stats_v0.csv, lesion_instances_v0.csv,
   flagged_v0.csv (85 images to review in Step 5).
-  Next: Step 5 (overlays).
+  Step 5 (overlays) done — scripts/make_overlays.py -> <derived_root>/overlays_v0/
+  (346 panels: 25 critical, 60 self-intersect, 145 EXIF, 20 smallest, 100 random).
+  Reviewed by me 2026-12-07: all masks follow their polygons. N-226-01 EXCLUDED
+  (cavity outline labelled as Lesion; rule REJECTED_ANNOTATIONS in build_manifest_demo.py,
+  decided before training). Now 2,998 included, 2 excluded; 84 flagged.
+  (Derived outputs were rebuilt 2026-12-07 after accidental deletion; counts matched.)
+  Step 6 (split) done 2026-12-08 — scripts/make_split.py -> <derived_root>/splits/split_v0.csv
+  (FROZEN; script refuses to overwrite). StratifiedGroupKFold(20 folds, seed 42): 3 folds test,
+  3 val, 14 train. Patients 498/108/108 (69.7/15.1/15.1%); included images 2092/445/461.
+  OCA patients 43/9/9. Leakage assertion passes (every patient in exactly one split).
+  Next: Step 7 (dataset + transforms).
 - Local paths: raw data in ~/Documents/fyp/ (Images/, Annotation.json, two CSVs);
   derived outputs in ~/oral-seg-derived/. Set in configs/paths.yaml (git-ignored).
 - All .csv/.json are git-ignored by default; the demo manifest stays out of Git
@@ -108,7 +118,7 @@ Verified on the local copy (Step 2, scripts/inspect_data.py):
     full upright resolution, lossless PNG. Binary target = mask > 0.
 - Lesions lie inside the oral cavity polygon almost always (p95 0.02% outside), except
   N-226-01 (no cavity polygon; lesion area 57% of image), which supports the
-  "cavity labelled as lesion" hypothesis for that image.
+  "cavity labelled as lesion" hypothesis for that image -> EXCLUDED after Step 5 review.
 
 Constraints on using it:
 - Its classes are NOT our ulcer classes. Any score obtained here is a PIPELINE TEST
@@ -291,7 +301,7 @@ wd 1e-4, batch 8, up to ~100 epochs with early stopping on validation Dice (pati
 9. Supervisor: approved compute location for real patient data (university GPU vs cloud).
 10. Unknown: per-class patient counts — decides single split vs grouped cross-validation
     (rule of thumb: fewer than ~15-20 patients in a class means cross-validation).
-11. Me: patient-level stratification label for the demo split — 193 patients span
+11. DECIDED 2026-12-08: most severe (OCA > OPMD > Benign > Healthy). Was: patient-level stratification label for the demo split — 193 patients span
     more than one Category (e.g. most severe: OCA > OPMD > Benign > Healthy?).
 
 ## 11. How to work with me

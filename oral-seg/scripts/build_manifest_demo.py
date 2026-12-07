@@ -52,7 +52,16 @@ ELIGIBILITY = """
   exclude if: Category == Healthy and has lesion polygon  (label/annotation conflict)
   keep, with note: JSON vs CSV lesion count disagree (JSON geometry is what is used)
   keep, with note: oral cavity polygon count != 1 (only matters for variants A/C)
+  exclude if: listed in REJECTED_ANNOTATIONS (Step 5 visual review, decided before training)
 """
+
+# Step 5 review (2026-12-07), decided BEFORE any training. Never add to this list after
+# seeing model results. image_id -> reason.
+REJECTED_ANNOTATIONS = {
+    # No cavity polygon, CSV 2 lesions vs JSON 3, one "lesion" = 57% of image and almost
+    # entirely outside the mouth: whole-mouth outline mislabelled as Lesion.
+    "N-226-01": "annotation_rejected_cavity_labelled_as_lesion",
+}
 
 
 def patient_from_stem(stem: str) -> str:
@@ -139,6 +148,10 @@ def main() -> None:
     reason[~df["readable"].values] = "unreadable_" + df.loc[~df["readable"], "read_error"].values
     reason[(reason == "") & ~healthy & ~has_les] = "lesion_class_without_lesion_polygon"
     reason[(reason == "") & healthy & has_les] = "healthy_with_lesion_polygon"
+    rej = m["image_id"].isin(REJECTED_ANNOTATIONS)
+    assert rej.sum() == len(REJECTED_ANNOTATIONS), "REJECTED_ANNOTATIONS id not in dataset"
+    reason[(reason == "") & rej] = m.loc[(reason == "") & rej, "image_id"].map(REJECTED_ANNOTATIONS)
+    m.loc[rej, "annotation_status"] = "rejected"
     m["exclude_reason"] = reason
     m["include"] = reason == ""
 
