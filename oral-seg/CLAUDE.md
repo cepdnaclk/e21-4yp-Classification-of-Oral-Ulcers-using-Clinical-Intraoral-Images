@@ -53,7 +53,14 @@ still unconfirmed). Classification is NOT my part — segmentation is binary.
   (FROZEN; script refuses to overwrite). StratifiedGroupKFold(20 folds, seed 42): 3 folds test,
   3 val, 14 train. Patients 498/108/108 (69.7/15.1/15.1%); included images 2092/445/461.
   OCA patients 43/9/9. Leakage assertion passes (every patient in exactly one split).
-  Next: Step 7 (dataset + transforms).
+  Step 7 (dataset + transforms) done 2026-12-08 — src/oralseg/data.py (SegDataset,
+  build_transforms, worker_init), scripts/build_cache.py -> <derived_root>/cache_1024_v0/
+  (2,998 images, longest side 1024, JPEG q95 + lossless NEAREST masks, 525 MB; regenerable).
+  Train aug (conventional, untuned, fixed for all comparisons): hflip 0.5; Affine p0.7
+  rot +-15, scale 0.9-1.1, shift +-10%; brightness/contrast +-10% p0.5. No hue/colour shifts.
+  Then letterbox 512 (pad 0) + ImageNet normalise. All 2,269 lesion images non-empty at 512
+  (min 36 px, p5 1,027 px). Loader ~240 img/s with 4 workers (~9 s per train epoch).
+  Next: Step 8 (train baseline U-Net + ResNet34).
 - Local paths: raw data in ~/Documents/fyp/ (Images/, Annotation.json, two CSVs);
   derived outputs in ~/oral-seg-derived/. Set in configs/paths.yaml (git-ignored).
 - All .csv/.json are git-ignored by default; the demo manifest stays out of Git
@@ -285,6 +292,11 @@ wd 1e-4, batch 8, up to ~100 epochs with early stopping on validation Dice (pati
   Never use it; compute polygon area yourself.
 - Do not use the COCO `area` field or a guess to set the minimum component size in
   post-processing; use the measured lesion-size distribution (Step 2 report §6b).
+- DataLoader workers get identical COPIES of the augmentation RNG: without
+  worker_init_fn=oralseg.data.worker_init every worker (and every epoch) repeats the same
+  'random' augmentations. Verified on this setup; regression test in tests/test_data.py.
+- On macOS, DataLoader workers need code in a .py file with an `if __name__ == "__main__":`
+  guard (spawn start method); piped/stdin code crashes the workers.
 - For variant C use two sigmoid output channels, not softmax — a pixel can be both
   cavity and lesion.
 
