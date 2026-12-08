@@ -1,0 +1,20 @@
+# Per-dataset settings (tracked in Git; contains no patient data).
+# configs/paths.yaml -> `dataset:` picks which block below is used.
+# Everything else in the pipeline is dataset-independent and reads only the manifest.
+# "Normal image = empty lesion mask" is always manifest level1_label == "normal".
+
+demo_piyarathne2024:
+  # Per-image class column in the manifest, used for reports and per-class sampling.
+  category_col: source_category
+  # Patient-level split: stratify on the patient's MOST SEVERE category (CLAUDE.md §10 item 11).
+  split_label_col: source_category
+  split_severity: [OCA, OPMD, Benign, Healthy]   # most severe first
+  # Shown at the top of the Step 5 overlay gallery's critical section.
+  review_note: >-
+    N-226-01: is one 'lesion' actually the whole mouth? S-158-02: two cavity outlines?
+
+# real_ulcer_v1:            # fill in when the real data arrives (decide before splitting)
+#   category_col: level1_label
+#   split_label_col: ...    # e.g. level2_label for ulcer patients; decide with the group
+#   split_severity: [...]
+#   review_note: ""

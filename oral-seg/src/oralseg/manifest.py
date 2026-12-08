@@ -59,3 +59,8 @@ def validate(df: pd.DataFrame, images_dir: Path | None = None) -> None:
     if images_dir is not None:
         absent = [p for p in df["orig_path"] if not (Path(images_dir) / p).exists()]
         assert not absent, f"{len(absent)} orig_path files not found, e.g. {absent[:3]}"
+
+
+def is_normal(df: pd.DataFrame) -> pd.Series:
+    """Normal (healthy) images = empty lesion mask by definition. Same rule for every dataset."""
+    return df["level1_label"].astype(str) == "normal"

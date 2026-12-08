@@ -56,3 +56,19 @@ def load_paths(config: str | Path = DEFAULT_CONFIG) -> Paths:
         patientwise_csv=p(raw["patientwise_csv"]),
         derived_root=p(cfg["derived_root"]),
     )
+
+
+DATASETS_CONFIG = REPO_ROOT / "configs" / "datasets.yaml"
+
+
+def load_dataset_cfg(name: str, config: str | Path = DATASETS_CONFIG) -> dict:
+    """Settings for one dataset from configs/datasets.yaml (category column, split labels...)."""
+    cfg = yaml.safe_load(Path(config).read_text()) or {}
+    if name not in cfg:
+        raise KeyError(f"dataset {name!r} has no block in {config}; add one before running.")
+    d = dict(cfg[name])
+    d.setdefault("category_col", "level1_label")
+    d.setdefault("split_label_col", d["category_col"])
+    d.setdefault("review_note", "")
+    assert d.get("split_severity"), f"{name}: split_severity must be set in {config}"
+    return d

@@ -32,6 +32,7 @@ from torch.utils.data import DataLoader, Subset
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
+from oralseg.manifest import is_normal  # noqa: E402
 from oralseg.data import SegDataset, cache_root, load_split_table, worker_init  # noqa: E402
 from oralseg.metrics import per_image, summarise  # noqa: E402
 from oralseg.model import BCEDiceLoss, build_model  # noqa: E402
@@ -144,7 +145,7 @@ def main() -> None:
     tr_tab = load_split_table(man_csv, split_csv, "train")
     va_tab = load_split_table(man_csv, split_csv, "val")
     if a.overfit:
-        tr_tab = tr_tab[tr_tab.source_category != "Healthy"].head(a.overfit)  # lesion images
+        tr_tab = tr_tab[~is_normal(tr_tab)].head(a.overfit)  # lesion images
         train_ds = SegDataset(tr_tab, cache, train=False)
         val_ds = SegDataset(tr_tab, cache, train=False)
     else:

@@ -75,6 +75,11 @@ still unconfirmed). Classification is NOT my part — segmentation is binary.
   (paths via configs/paths.yaml, device auto-detected, --workers/--batch as CLI options).
   Any Mac-only workaround must be automatic for MPS/CPU or a CLI flag, labelled as such,
   and must not change what the server does. Mac speed numbers say nothing about the server.
+- Dataset-specific settings live ONLY in configs/datasets.yaml (tracked; category column,
+  split label + severity order, review notes), selected by `dataset:` in paths.yaml. Normal image
+  = manifest level1_label == "normal" (oralseg.manifest.is_normal), never a dataset's own label.
+  Real data needs: a new manifest builder, possibly a new annotation reader in make_masks.py,
+  a datasets.yaml block, and paths.yaml on the server. Everything else runs unchanged.
 - Local paths: raw data in ~/Documents/fyp/ (Images/, Annotation.json, two CSVs);
   derived outputs in ~/oral-seg-derived/. Set in configs/paths.yaml (git-ignored).
 - All .csv/.json are git-ignored by default; the demo manifest stays out of Git

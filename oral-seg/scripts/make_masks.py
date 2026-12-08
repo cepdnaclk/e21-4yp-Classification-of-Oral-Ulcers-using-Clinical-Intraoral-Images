@@ -24,7 +24,8 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from oralseg.io import load_image  # noqa: E402
 from oralseg.masks import load_mask, mask_dir, mask_path, rasterize_instances, rasterize_union, save_mask  # noqa: E402
-from oralseg.paths import load_paths  # noqa: E402
+from oralseg.manifest import is_normal  # noqa: E402
+from oralseg.paths import load_dataset_cfg, load_paths  # noqa: E402
 
 LESION, CAVITY = 1, 2
 P = load_paths()
@@ -108,14 +109,16 @@ def main() -> None:
             if i % 500 == 0:
                 print(f"  {i}/{len(jobs)}", flush=True)
 
-    st = pd.DataFrame(rows).merge(man[["image_id", "source_category", "n_lesion_polygons", "note"]], on="image_id")
+    cat = load_dataset_cfg(P.dataset)["category_col"]
+    st = pd.DataFrame(rows).merge(man[["image_id", "level1_label", cat, "n_lesion_polygons", "note"]]
+                                  .loc[:, lambda d: ~d.columns.duplicated()], on="image_id")
     ins = pd.DataFrame(inst_rows)
     out = mask_dir(P.derived_root, "lesion").parent
     st.to_csv(out / "mask_stats_v0.csv", index=False)
     ins.to_csv(out / "lesion_instances_v0.csv", index=False)
 
     # ---------------------------------------------------------------- checks
-    healthy = st.source_category == "Healthy"
+    healthy = is_normal(st)
     print(f"\nwrote {len(st)} lesion + {len(st)} cavity masks -> {out}")
     print("CHECKS")
     print("  image size (load_image) == manifest size:", int(st.img_hw_matches.sum()), "/", len(st))
@@ -126,8 +129,8 @@ def main() -> None:
           "in", int((st.degenerate_dropped > 0).sum()), "images")
     print("  self-intersecting lesion polygons (filled as enclosed region):", int(st.self_intersecting.sum()),
           "in", int((st.self_intersecting > 0).sum()), "images")
-    print("  Healthy with EMPTY lesion mask:", int((healthy & (st.lesion_px == 0)).sum()), "/", int(healthy.sum()))
-    print("  non-Healthy with NON-empty lesion mask:", int((~healthy & (st.lesion_px > 0)).sum()), "/", int((~healthy).sum()))
+    print("  normal with EMPTY lesion mask:", int((healthy & (st.lesion_px == 0)).sum()), "/", int(healthy.sum()))
+    print("  non-normal with NON-empty lesion mask:", int((~healthy & (st.lesion_px > 0)).sum()), "/", int((~healthy).sum()))
     print("  lesion instances fully hidden by overlap:", int(st.hidden_lesions.sum()))
     print("  images with overlapping lesion polygons:", int((st.overlap_px > 0).sum()))
     print("  images with empty cavity mask:", int((st.cavity_px == 0).sum()))
@@ -150,7 +153,7 @@ def main() -> None:
               (st.degenerate_dropped > 0) | (st.self_intersecting > 0) |
               (st.cavity_px == 0) | (st.note.fillna("") != "") | (st.lesion_outside_cavity_pct > 50)]
     print(f"FLAGGED for Step 5 review: {len(flag)} images -> {out / 'flagged_v0.csv'}")
-    flag[["image_id", "source_category", "n_lesions", "lesion_pct", "lesion_outside_cavity_pct",
+    flag[["image_id", cat, "n_lesions", "lesion_pct", "lesion_outside_cavity_pct",
           "cavity_px", "hidden_lesions", "degenerate_dropped", "self_intersecting", "note"]
          ].to_csv(out / "flagged_v0.csv", index=False)
 

@@ -49,3 +49,19 @@ def test_patient_in_two_splits_fails():
     df["split"] = ["train", "test", "val"]  # patient A-1 in train AND test
     with pytest.raises(AssertionError, match="patients in >1 split"):
         validate(df)
+
+
+def test_is_normal_uses_level1_label():
+    from oralseg.manifest import is_normal
+    df = pd.DataFrame({"level1_label": ["normal", "NA", "ulcer", "non_ulcer_lesion"]})
+    assert is_normal(df).tolist() == [True, False, False, False]
+
+
+def test_dataset_cfg_loads_demo_and_rejects_unknown(tmp_path):
+    from oralseg.paths import load_dataset_cfg
+    d = load_dataset_cfg("demo_piyarathne2024")
+    assert d["split_severity"][0] == "OCA" and d["category_col"] == "source_category"
+    with pytest.raises(KeyError, match="no block"):
+        load_dataset_cfg("not_a_dataset")
+    (tmp_path / "d.yaml").write_text("x:\n  split_severity: [a, b]\n")
+    assert load_dataset_cfg("x", tmp_path / "d.yaml")["category_col"] == "level1_label"  # default

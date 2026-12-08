@@ -23,16 +23,18 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from oralseg.io import load_image  # noqa: E402
 from oralseg.masks import load_mask, mask_path  # noqa: E402
-from oralseg.paths import load_paths  # noqa: E402
+from oralseg.paths import load_dataset_cfg, load_paths  # noqa: E402
 from oralseg.viz import panel  # noqa: E402
 
 P = load_paths()
+CFG = load_dataset_cfg(P.dataset)
+CAT = CFG["category_col"]
 OUT = P.derived_root / "overlays_v0"
 SEED = 0
 
 GROUPS = [  # (key, heading, what to look for)
     ("critical", "1. Critical flags",
-     "N-226-01: is one 'lesion' actually the whole mouth? S-158-02: two cavity outlines? "
+     (CFG["review_note"] + " " if CFG["review_note"] else "") +
      "Big self-intersection fixes: does the red fill match the lesion (no missing lobe, no extra area)? "
      "Dropped clicks: is anything real missing?"),
     ("selfx", "2. Other self-intersecting outlines (small fixes)",
@@ -42,7 +44,7 @@ GROUPS = [  # (key, heading, what to look for)
     ("small", "4. Smallest lesions",
      "Is the tiny outline on a real lesion? These set the post-processing minimum area."),
     ("random", "5. Random sample per class",
-     "General alignment check. Healthy: no red, green outline around the mouth."),
+     "General alignment check. Normal images: no red, green outline around the mouth."),
 ]
 
 
@@ -84,7 +86,7 @@ def main() -> None:
     small = set(ins.groupby("image_id").own_px.min().nsmallest(args.n_small).index)
     rng = np.random.default_rng(SEED)
     rand = set()
-    for _, g in man.groupby("source_category"):
+    for _, g in man.groupby(CAT):
         rand |= set(rng.choice(g.index, size=min(args.random_per_class, len(g)), replace=False))
     groups = {"critical": critical, "selfx": selfx, "exif": exif, "small": small, "random": rand}
     if args.all:
@@ -102,7 +104,7 @@ def main() -> None:
         return " ".join(f) or "-"
 
     todo = sorted(set().union(*groups.values()))
-    jobs = [{"image_id": i, "orig_path": man.at[i, "orig_path"], "cat": man.at[i, "source_category"],
+    jobs = [{"image_id": i, "orig_path": man.at[i, "orig_path"], "cat": man.at[i, CAT],
              "n": int(st.at[i, "n_lesions"]), "exif": int(man.at[i, "exif_orientation"]), "flag": flag(i),
              "overwrite": args.overwrite} for i in todo]
     print(f"rendering {len(jobs)} overlays -> {OUT / 'img'}")
@@ -113,7 +115,7 @@ def main() -> None:
     rev_path = OUT / "review_v0.csv"
     in_groups = {i: ",".join(k for k, s in groups.items() if i in s) for i in todo}
     rev = pd.DataFrame({"image_id": todo, "groups": [in_groups[i] for i in todo],
-                        "source_category": [man.at[i, "source_category"] for i in todo],
+                        CAT: [man.at[i, CAT] for i in todo],
                         "flags": [flag(i) for i in todo], "verdict": "", "comment": ""})
     if rev_path.exists():
         old = pd.read_csv(rev_path, dtype=str).fillna("").set_index("image_id")

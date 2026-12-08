@@ -22,6 +22,7 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from oralseg.data import CACHE_SIZE, INPUT_SIZE, MASK_KINDS, cache_paths, cache_root, letterbox, shrink  # noqa: E402
 from oralseg.io import load_image  # noqa: E402
+from oralseg.manifest import is_normal  # noqa: E402
 from oralseg.masks import load_mask, mask_path  # noqa: E402
 from oralseg.paths import load_paths  # noqa: E402
 
@@ -76,15 +77,15 @@ def main() -> None:
             rows.append(r)
             if i % 500 == 0:
                 print(f"  {i}/{len(jobs)}")
-    meta = pd.DataFrame(rows).merge(man[["image_id", "source_category"]], on="image_id")
+    meta = pd.DataFrame(rows).merge(man[["image_id", "level1_label"]], on="image_id")
     meta.to_csv(ROOT / "cache_meta_v0.csv", index=False)
 
-    les = meta["source_category"] != "Healthy"
+    les = ~is_normal(meta)
     print("CHECKS")
     print(f"  cached: {len(meta)} / {len(jobs)}")
     print(f"  longest side == {CACHE_SIZE}: {(meta[['cache_w', 'cache_h']].max(axis=1) == CACHE_SIZE).sum()} / {len(meta)}")
     print(f"  aspect ratio kept (<1%): {((meta.cache_w / meta.cache_h) / (meta.orig_w / meta.orig_h) - 1).abs().lt(0.01).sum()} / {len(meta)}")
-    print(f"  Healthy with empty lesion mask: {(meta.loc[~les, 'lesion_px_cache'] == 0).sum()} / {(~les).sum()}")
+    print(f"  normal with empty lesion mask: {(meta.loc[~les, 'lesion_px_cache'] == 0).sum()} / {(~les).sum()}")
     print(f"  lesion images still non-empty at 1024: {(meta.loc[les, 'lesion_px_cache'] > 0).sum()} / {les.sum()}")
     print(f"  lesion images still non-empty at 512:  {(meta.loc[les, 'lesion_px_512'] > 0).sum()} / {les.sum()}")
     ratio = meta.loc[les, "lesion_px_cache"] / (meta.loc[les, "lesion_px_full"] * meta.loc[les, "scale"] ** 2)
