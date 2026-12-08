@@ -67,7 +67,22 @@ still unconfirmed). Classification is NOT my part — segmentation is binary.
   Demo-Mac speed (M1, 8 GB, MPS, batch 8): fp32 1.74 s/batch, ~8 min/epoch, 5.0 GB.
   AMP on MPS measured 2.4x slower, so --amp auto turns it off on MPS/CPU ONLY; on CUDA
   (the server) it stays on, as §8 specifies. This is a Mac workaround, not a project setting.
-  Next: full SEG-01 run, seed 1 (~8 min/epoch, up to ~13.6 h).
+  DECIDED 2026-12-08: full SEG-01 training (3 seeds) is DEFERRED to the server with real data.
+  The demo trains only a short 5-epoch model (--exp DEMO-short) so Steps 9-10 can be built and
+  tested end to end. Its scores are meaningless (pipeline test only). A demo checkpoint is never
+  continued on the server (different data; demo permission is Mac-only).
+  Demo-Mac encoder speed (MPS): ResNet34 8.8 min/epoch, ResNet18 5.5; MobileNetV2 unusable
+  (>2.7 h for 20 batches; depthwise convs on MPS) -> EfficientNet-B0/B3 likely the same. Says
+  nothing about the server.
+  Step 9 (evaluation) done 2026-12-08 — scripts/evaluate_seg.py, src/oralseg/evaluate.py ->
+  <run>/eval_<split>/ (per_image.csv, per_lesion.csv, report.txt, worst/). Scores at ORIGINAL
+  resolution (letterbox undone via the same transform); Dice/IoU/HD95 per image on lesion
+  images; lesion-level detection = any overlap (instance ids); normal-image FP incl. by device
+  and largest false region (input for Step 10 min-area); size groups = TRAINING tertiles;
+  95% CI bootstrap over patients (1000). Test split refused without --confirm-test.
+  Demo run (5 epochs, val, meaningless as a result): Dice 0.49; small/medium/large 0.23/0.46/0.71;
+  lesions detected 92%; normal images with any FP 84%.
+  Next: Step 10 (post-processing + crops).
 - WHERE THINGS RUN: the DEMO runs on my Mac (M1, 8 GB, Apple GPU/MPS) only because the
   demo dataset's permission is local to this Mac. ALL REAL-DATA work (training, evaluation,
   experiments) runs on the SERVER (CUDA GPU). Do NOT shape code, defaults or project

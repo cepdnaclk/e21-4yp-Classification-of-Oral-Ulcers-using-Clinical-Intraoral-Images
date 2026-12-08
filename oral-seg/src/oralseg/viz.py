@@ -43,6 +43,24 @@ def overlay(img: np.ndarray, lesion: np.ndarray, cavity: np.ndarray, max_side: i
     return im, out
 
 
+def prediction_panel(img: np.ndarray, ref: np.ndarray, pred: np.ndarray, title: str,
+                     max_side: int = 900, alpha: float = 0.40) -> np.ndarray:
+    """[original | prediction] for Step 9 error review.
+    Prediction = red fill; reference (clinician mask) = yellow outline."""
+    im, rf, pr = _downscale(img, ref.astype(np.uint8), pred.astype(np.uint8), max_side)
+    out = im.copy()
+    fg = pr > 0
+    out[fg] = ((1 - alpha) * out[fg] + alpha * np.array(RED)).astype(np.uint8)
+    t = max(2, round(max(out.shape[:2]) / 450))
+    cnts, _ = cv2.findContours((rf > 0).astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    cv2.drawContours(out, cnts, -1, YELLOW, t)
+    gap = np.full((im.shape[0], 8, 3), 255, np.uint8)
+    body = np.hstack([im, gap, out])
+    bar = np.full((40, body.shape[1], 3), 30, np.uint8)
+    cv2.putText(bar, title, (10, 27), cv2.FONT_HERSHEY_SIMPLEX, 0.7, WHITE, 1, cv2.LINE_AA)
+    return np.vstack([bar, body])
+
+
 def panel(img: np.ndarray, lesion: np.ndarray, cavity: np.ndarray, title: str, max_side: int = 900) -> np.ndarray:
     """Side-by-side [original | overlay] with a title bar. RGB uint8."""
     a, b = overlay(img, lesion, cavity, max_side)
