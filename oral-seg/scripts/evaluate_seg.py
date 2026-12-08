@@ -6,6 +6,8 @@ Writes: <run>/eval_<split>/per_image.csv    one row per image (all metrics)
                            report.txt       summary tables with 95% CIs (bootstrap over patients)
                            gallery/index.html  local picture gallery: random per size group, normal,
                                                best, worst (red = prediction, yellow = reference)
+Every metric is computed for the RAW prediction and after Step 10 cleaning (fill holes +
+remove regions < min area from TRAINING lesion sizes), and both are reported side by side.
 Run:    .venv/bin/python scripts/evaluate_seg.py --run <run_dir>               (validation)
         .venv/bin/python scripts/evaluate_seg.py --run <run_dir> --split test --confirm-test
 The TEST split is for the single final evaluation only; it needs --confirm-test.
@@ -14,7 +16,6 @@ from __future__ import annotations
 
 import argparse
 import io
-import json
 import os
 import sys
 from concurrent.futures import ProcessPoolExecutor
@@ -24,17 +25,17 @@ from pathlib import Path
 import cv2
 import numpy as np
 import pandas as pd
-import torch
-from torch.utils.data import DataLoader
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from oralseg.data import SegDataset, cache_paths, cache_root, load_split_table, worker_init  # noqa: E402
-from oralseg.evaluate import (SIZE_LABELS, bootstrap_ci, content_box, predict_threshold,  # noqa: E402
-                              score_image, size_bins, to_original)
+from oralseg.data import cache_paths, cache_root  # noqa: E402
+from oralseg.evaluate import (SIZE_LABELS, bootstrap_ci, predict_threshold, score_image,  # noqa: E402
+                              size_bins, to_original)
+from oralseg.infer import (letterbox_boxes, load_run, pick_device, predict, split_table,  # noqa: E402
+                           training_lesion_sizes)
+from oralseg.postprocess import clean, min_area_from_training  # noqa: E402
 from oralseg.manifest import is_normal  # noqa: E402
 from oralseg.masks import load_mask, mask_path  # noqa: E402
 from oralseg.metrics import THRESHOLD  # noqa: E402
-from oralseg.model import build_model  # noqa: E402
 from oralseg.paths import load_dataset_cfg, load_paths  # noqa: E402
 from oralseg.viz import prediction_panel  # noqa: E402
 
@@ -45,7 +46,12 @@ def score_job(job: dict) -> tuple[dict, list[dict]]:
     inst = load_mask(mask_path(P.derived_root, "lesion", job["image_id"]))
     assert inst.shape == (job["h"], job["w"]), f"{job['image_id']}: mask {inst.shape} != manifest {(job['h'], job['w'])}"
     prob = to_original(job["prob"].astype(np.float32), job["box"], job["h"], job["w"])
-    row, les = score_image(predict_threshold(prob), inst)
+    raw = predict_threshold(prob)
+    row, les = score_image(raw, inst)
+    crow, cles = score_image(clean(raw, job["min_area_pct"]), inst)
+    row.update({f"clean_{k}": v for k, v in crow.items() if k != "has_lesion"})
+    for l, cl in zip(les, cles):
+        l["clean_detected"], l["clean_covered_frac"] = cl["detected"], cl["covered_frac"]
     row["image_id"] = job["image_id"]
     for l in les:
         l["image_id"] = job["image_id"]
@@ -71,38 +77,23 @@ def main() -> None:
     if a.split == "test" and not a.confirm_test:
         sys.exit("Refusing to evaluate on TEST without --confirm-test (final evaluation only, CLAUDE.md §5).")
 
-    cfg = json.loads((a.run / "config.json").read_text())
     dcfg = load_dataset_cfg(P.dataset)
-    dev = torch.device(a.device if a.device != "auto" else
-                       "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu")
-    man_csv = P.derived_root / "manifest" / "manifest_v0.csv"
-    split_csv = P.derived_root / "splits" / "split_v0.csv"
-    tab = load_split_table(man_csv, split_csv, a.split)
-    meta = pd.read_csv(cache_root(P.derived_root) / "cache_meta_v0.csv", dtype={"image_id": str})
-    tab = tab.merge(meta[["image_id", "cache_w", "cache_h"]], on="image_id", how="left")
-    assert tab.cache_w.notna().all(), "images missing from cache; run build_cache.py"
+    dev = pick_device(a.device)
+    tab = split_table(P.derived_root, a.split)
     out = a.run / f"eval_{a.split}"
-    (out / "worst").mkdir(parents=True, exist_ok=True)
+    out.mkdir(parents=True, exist_ok=True)
 
     # ---------------------------------------------------------------- inference (512 letterbox)
-    model = build_model(cfg["arch"], cfg["encoder"], pretrained=False)
-    ck = torch.load(a.run / a.ckpt, map_location="cpu", weights_only=False)
-    model.load_state_dict(ck["model"])
-    model.to(dev).eval()
-    ds = SegDataset(tab, cache_root(P.derived_root), train=False)
-    dl = DataLoader(ds, batch_size=a.batch, shuffle=False, num_workers=2, worker_init_fn=worker_init)
-    probs = {}
-    with torch.no_grad():
-        for b in dl:
-            p = torch.sigmoid(model(b["image"].to(dev)).float()).cpu().numpy()[:, 0]
-            for iid, pi in zip(b["image_id"], p):
-                probs[iid] = pi.astype(np.float16)
+    model, ck, cfg = load_run(a.run, a.ckpt, dev)
+    probs = predict(model, tab, P.derived_root, dev, a.batch)
     print(f"inference done: {len(probs)} images ({a.split}) with {a.ckpt} (epoch {ck.get('epoch')}) on {dev}")
 
     # ---------------------------------------------------------------- scoring at original resolution
-    boxes = {(h, w): content_box(h, w) for h, w in set(zip(tab.cache_h.astype(int), tab.cache_w.astype(int)))}
+    tr_img_pct, tr_les_pct = training_lesion_sizes(P.derived_root)
+    min_area = min_area_from_training(tr_les_pct)
+    boxes = letterbox_boxes(tab)
     jobs = [{"image_id": r.image_id, "prob": probs[r.image_id], "h": int(r.height), "w": int(r.width),
-             "box": boxes[(int(r.cache_h), int(r.cache_w))]} for r in tab.itertuples()]
+             "box": boxes[(r.cache_h, r.cache_w)], "min_area_pct": min_area} for r in tab.itertuples()]
     rows, lrows = [], []
     with ProcessPoolExecutor(a.workers) as ex:
         for r, l in ex.map(score_job, jobs, chunksize=4):
@@ -115,13 +106,6 @@ def main() -> None:
     assert (img.has_lesion == ~is_normal(img)).all(), "mask emptiness disagrees with level1_label"
 
     # size groups: tertiles from TRAINING data (fixed before looking at these results)
-    tr = load_split_table(man_csv, split_csv, "train")
-    st = pd.read_csv(P.derived_root / "masks_v0" / "mask_stats_v0.csv", dtype={"image_id": str})
-    tr_img = st[st.image_id.isin(tr.image_id) & (st.lesion_px > 0)]
-    tr_img_pct = 100 * tr_img.lesion_px / (tr_img.merge(tr, on="image_id").eval("width * height").to_numpy())
-    ins = pd.read_csv(P.derived_root / "masks_v0" / "lesion_instances_v0.csv", dtype={"image_id": str})
-    tr_les = ins[ins.image_id.isin(tr.image_id)].merge(tr[["image_id", "width", "height"]], on="image_id")
-    tr_les_pct = 100 * tr_les.own_px / (tr_les.width * tr_les.height)
     ib, lb = size_bins(tr_img_pct), size_bins(tr_les_pct)
     img["size_group"] = pd.cut(img["ref_pct"], ib, labels=SIZE_LABELS)
     les["size_group"] = pd.cut(les["lesion_pct"], lb, labels=SIZE_LABELS)
@@ -130,10 +114,12 @@ def main() -> None:
 
     # ---------------------------------------------------------------- report
     L, N = img[img.has_lesion].copy(), img[~img.has_lesion].copy()
-    for c in ("empty_pred",):
+    for c in ("empty_pred", "clean_empty_pred"):
         L[c] = L[c].astype(float)
-    N["fp_any"] = N["fp_any"].astype(float)
-    les["detected"] = les["detected"].astype(float)
+    for c in ("fp_any", "clean_fp_any"):
+        N[c] = N[c].astype(float)
+    for c in ("detected", "clean_detected"):
+        les[c] = les[c].astype(float)
     B = dict(n=a.n_boot)
 
     buf = io.StringIO()
@@ -186,6 +172,20 @@ def main() -> None:
                     print(f"   {str(k):10s} n={len(s):4d}  Dice {fmt(*bootstrap_ci(s[s.has_lesion], 'dice', **B))}")
                 else:
                     print(f"   {str(k):10s} n={len(s):4d}  any FP {fmt(*bootstrap_ci(s.assign(f=s.fp_any.astype(float)), 'f', **B))}")
+        print(f"\n6. STEP 10 CLEANING: raw vs cleaned (fill holes + remove regions < {min_area:.4f}% of image;")
+        print(f"   min area = {0.5:g} x 1st percentile of TRAINING lesion sizes, fixed before these results)")
+        print(f"   {'measure':34s} {'raw':24s} {'cleaned':24s}")
+        for name, df, col in [("Dice (lesion images)", L, "dice"), ("nothing predicted (lesion images)", L, "empty_pred"),
+                              ("lesions detected (all)", les, "detected"),
+                              ("lesions detected (small)", les[les.size_group == "small"], "detected"),
+                              ("normal: any predicted pixel", N, "fp_any")]:
+            print(f"   {name:34s} {fmt(*bootstrap_ci(df, col, **B)):24s} {fmt(*bootstrap_ci(df, 'clean_' + col, **B)):24s}")
+        nr = N.assign(a=100 * N.fp_frac, b=100 * N.clean_fp_frac)
+        print(f"   {'normal: predicted area % image':34s} {fmt(*bootstrap_ci(nr, 'a', **B)):24s} {fmt(*bootstrap_ci(nr, 'b', **B)):24s}")
+        lost = les[(les.detected == 1) & (les.clean_detected == 0)]
+        print(f"   real lesions LOST by cleaning: {len(lost)} (sizes % of image: "
+              f"{', '.join(f'{v:.3f}' for v in lost.lesion_pct.head(10)) or '-'})")
+
         print("\nNOT reported on purpose: pixel accuracy (95%+ is reachable by predicting nothing).")
     text = buf.getvalue()
     (out / "report.txt").write_text(text)

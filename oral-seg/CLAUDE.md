@@ -82,7 +82,18 @@ still unconfirmed). Classification is NOT my part — segmentation is binary.
   95% CI bootstrap over patients (1000). Test split refused without --confirm-test.
   Demo run (5 epochs, val, meaningless as a result): Dice 0.49; small/medium/large 0.23/0.46/0.71;
   lesions detected 92%; normal images with any FP 84%.
-  Next: Step 10 (post-processing + crops).
+  Step 10 done 2026-12-08 — src/oralseg/{postprocess,infer}.py, scripts/make_crops.py ->
+  <derived_root>/crops_v0/<run>/m<margin>_s<size>/<split>/ + crops_<split>.csv + gallery.
+  Cleaning: fill enclosed holes, remove regions < min area. MIN AREA RULE (fixed from TRAINING
+  lesion sizes before any cleaned result): 0.5 x 1st percentile of training lesion area = 0.03%
+  of image (demo). Crops from PREDICTED masks: one per region, largest first (group decision
+  pending, §10 item 7), box + 15% margin (SEG-07 option), square, cut from the ORIGINAL photo,
+  zero-padded at edges, 512 px (configurable, §10 item 8); none left -> whole photo letterboxed,
+  fallback=1. evaluate_seg.py now reports raw vs cleaned side by side (section 6).
+  Demo (5-epoch model, val): cleaning changed almost nothing (FP regions are large, not specks);
+  926 crops from 445 images; 92 of 109 normal images got false crops; 8 lesion images fell back.
+  ALL 10 DEMO STEPS DONE (pipeline end to end). Next: prepare comparison experiments for the
+  server; ask supervisor §10 items 1-4; group decisions §10 items 7-8.
 - WHERE THINGS RUN: the DEMO runs on my Mac (M1, 8 GB, Apple GPU/MPS) only because the
   demo dataset's permission is local to this Mac. ALL REAL-DATA work (training, evaluation,
   experiments) runs on the SERVER (CUDA GPU). Do NOT shape code, defaults or project
