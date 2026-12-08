@@ -283,6 +283,11 @@ results with uncertainty, interpretation, next steps.
 Training starting points (conventional, not tuned): 512x512 letterbox, AdamW lr 1e-4
 wd 1e-4, batch 8, up to ~100 epochs with early stopping on validation Dice (patience
 ~15), mixed precision, 3 seeds, model selection on best validation Dice.
+LR schedule (added to the baseline 2026-12-08, BEFORE any full run): ReduceLROnPlateau on
+validation Dice, factor 0.5, patience 5, min lr 1e-6. Conventional values, not tuned.
+Rule: the baseline recipe holds only standard practice decided BEFORE results; anything
+uncertain (PRE-xx, SEG-xx) stays a separate experiment. Recipe is now FROZEN for all
+comparisons; changing it means re-running every experiment.
 
 ## 9. Known traps in this project
 
