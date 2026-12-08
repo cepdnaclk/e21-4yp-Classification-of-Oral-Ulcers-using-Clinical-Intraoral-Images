@@ -4,7 +4,8 @@ Reads:  <run>/config.json + <run>/best.pt, manifest, split, cache, masks_v0/lesi
 Writes: <run>/eval_<split>/per_image.csv    one row per image (all metrics)
                            per_lesion.csv   one row per reference lesion (size, detected, coverage)
                            report.txt       summary tables with 95% CIs (bootstrap over patients)
-                           worst/*.jpg      worst cases: red = prediction, yellow = reference outline
+                           gallery/index.html  local picture gallery: random per size group, normal,
+                                               best, worst (red = prediction, yellow = reference)
 Run:    .venv/bin/python scripts/evaluate_seg.py --run <run_dir>               (validation)
         .venv/bin/python scripts/evaluate_seg.py --run <run_dir> --split test --confirm-test
 The TEST split is for the single final evaluation only; it needs --confirm-test.
@@ -62,7 +63,7 @@ def main() -> None:
     ap.add_argument("--split", default="val", choices=["val", "test"])
     ap.add_argument("--confirm-test", action="store_true")
     ap.add_argument("--n-boot", type=int, default=1000)
-    ap.add_argument("--worst", type=int, default=12)
+    ap.add_argument("--per-group", type=int, default=8, help="images per gallery section")
     ap.add_argument("--batch", type=int, default=8)
     ap.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 2))
     ap.add_argument("--device", default="auto")
@@ -190,26 +191,61 @@ def main() -> None:
     (out / "report.txt").write_text(text)
     print(text)
 
-    # ---------------------------------------------------------------- worst cases
+    # ---------------------------------------------------------------- picture gallery (LOCAL ONLY)
     # Drawn from the 1024 cache (panels are <=900 px wide anyway): faster, and needs no
     # access to the originals. Metrics above are computed at ORIGINAL resolution.
-    worst = list(L.nsmallest(a.worst * 2 // 3, "dice").image_id) + list(N.nlargest(a.worst // 3, "fp_frac").image_id)
-    t = tab.set_index("image_id")
+    rng = np.random.default_rng(0)
+    pick = lambda ids, k: list(rng.choice(list(ids), size=min(k, len(ids)), replace=False))  # noqa: E731
+    k = a.per_group
+    sections = [
+        ("Random small lesions", f"Typical results on the hardest group (< {ib[1]:.2f}% of image).",
+         pick(L[L.size_group == "small"].image_id, k)),
+        ("Random medium lesions", "", pick(L[L.size_group == "medium"].image_id, k)),
+        ("Random large lesions", "", pick(L[L.size_group == "large"].image_id, k)),
+        ("Random normal images", "Should show NO red at all.", pick(N.image_id, k)),
+        ("Best lesion results", "Highest Dice.", list(L.nlargest(k, "dice").image_id)),
+        ("Worst lesion results", "Lowest Dice: look for small lesions, glare, odd angles, annotation doubts.",
+         list(L.nsmallest(k, "dice").image_id)),
+        ("Worst normal images", "Largest false-positive area.", list(N.nlargest(k, "fp_frac").image_id)),
+    ]
+    t, ir = tab.set_index("image_id"), img.set_index("image_id")
     cp = cache_root(P.derived_root)
-    for rank, iid in enumerate(worst, 1):
-        r = t.loc[iid]
-        paths = cache_paths(cp, iid)
-        im = cv2.cvtColor(cv2.imread(str(paths["image"]), cv2.IMREAD_COLOR), cv2.COLOR_BGR2RGB)
-        inst = cv2.imread(str(paths["lesion"]), cv2.IMREAD_UNCHANGED)
-        ch, cw = inst.shape
-        pred = predict_threshold(to_original(probs[iid].astype(np.float32), boxes[(int(r.cache_h), int(r.cache_w))], ch, cw))
-        row = img.set_index("image_id").loc[iid]
-        tag = f"Dice {row.dice:.2f}" if row.has_lesion else f"normal, FP {100 * row.fp_frac:.2f}% of image"
-        pan = prediction_panel(im, inst > 0, pred, f"{iid} | {tag} | red=prediction yellow=reference")
-        cv2.imwrite(str(out / "worst" / f"{rank:02d}_{iid}.jpg"), cv2.cvtColor(pan, cv2.COLOR_RGB2BGR),
-                    [cv2.IMWRITE_JPEG_QUALITY, 85])
-    print(f"wrote {out}/(per_image.csv, per_lesion.csv, report.txt, worst/ {len(worst)} panels)")
+    gdir = out / "gallery"
+    gdir.mkdir(exist_ok=True)
+    done = set()
+    for _, _, ids in sections:
+        for iid in ids:
+            if iid in done:
+                continue
+            done.add(iid)
+            r, row = t.loc[iid], ir.loc[iid]
+            paths = cache_paths(cp, iid)
+            im = cv2.cvtColor(cv2.imread(str(paths["image"]), cv2.IMREAD_COLOR), cv2.COLOR_BGR2RGB)
+            inst = cv2.imread(str(paths["lesion"]), cv2.IMREAD_UNCHANGED)
+            ch, cw = inst.shape
+            pred = predict_threshold(to_original(probs[iid].astype(np.float32),
+                                                 boxes[(int(r.cache_h), int(r.cache_w))], ch, cw))
+            tag = (f"Dice {row.dice:.2f} | {row.size_group}" if row.has_lesion
+                   else f"normal | false area {100 * row.fp_frac:.2f}% of image")
+            pan = prediction_panel(im, inst > 0, pred, f"{iid} | {tag}")
+            cv2.imwrite(str(gdir / f"{iid}.jpg"), cv2.cvtColor(pan, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 85])
 
+    import html
+    parts = ["<!doctype html><meta charset=utf-8><title>Predictions (LOCAL ONLY)</title>",
+             "<style>body{font-family:system-ui;margin:16px;background:#111;color:#eee}"
+             "img{max-width:100%;margin:6px 0;border:1px solid #333}h2{margin-top:32px}"
+             ".k{color:#f66}.y{color:#fd0}</style>",
+             f"<h1>{html.escape(a.run.name)} &middot; {a.split}</h1>",
+             "<p>Left: photo. Right: <span class=k>red fill = model prediction</span>, "
+             "<span class=y>yellow outline = clinician reference</span>. "
+             "Patient images: keep on this computer, never upload or share.</p>",
+             f"<pre>{html.escape(text)}</pre>"]
+    for title, note, ids in sections:
+        parts.append(f"<h2>{html.escape(title)} ({len(ids)})</h2><p>{html.escape(note)}</p>")
+        parts += [f'<img loading=lazy src="{html.escape(i)}.jpg">' for i in ids]
+    (gdir / "index.html").write_text("\n".join(parts))
+    print(f"wrote {out}/(per_image.csv, per_lesion.csv, report.txt)")
+    print(f"gallery ({len(done)} images): open {gdir / 'index.html'}")
 
 if __name__ == "__main__":
     main()
