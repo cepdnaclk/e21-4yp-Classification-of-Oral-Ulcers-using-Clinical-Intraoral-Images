@@ -1,0 +1,244 @@
+"""Step 8: train lesion segmentation (baseline SEG-01: U-Net + ImageNet ResNet34).
+
+Reads:  manifest_v0.csv, splits/split_v0.csv, cache_1024_v0/ (build_cache.py)
+Writes: <derived_root>/runs/<run_id>/config.json  everything needed to trace/reproduce the run
+                                    log.csv      one row per epoch
+                                    best.pt      weights with best validation Dice
+                                    last.pt      weights + optimiser state (for --resume)
+Uses ONLY train (learning) and val (model selection). The test split is never loaded here.
+
+Stages (CLAUDE.md §6 step 8):
+  overfit check: .venv/bin/python scripts/train_seg.py --overfit 8 --epochs 150
+  speed test:    .venv/bin/python scripts/train_seg.py --time-batches 30
+  full run:      .venv/bin/python scripts/train_seg.py --seed 1
+  resume:        .venv/bin/python scripts/train_seg.py --resume <run_dir>
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import random
+import subprocess
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import torch
+from torch.utils.data import DataLoader, Subset
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+from oralseg.data import SegDataset, cache_root, load_split_table, worker_init  # noqa: E402
+from oralseg.metrics import per_image, summarise  # noqa: E402
+from oralseg.model import BCEDiceLoss, build_model  # noqa: E402
+from oralseg.paths import load_paths  # noqa: E402
+
+
+def parse() -> argparse.Namespace:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--exp", default="SEG-01")
+    ap.add_argument("--arch", default="unet")
+    ap.add_argument("--encoder", default="resnet34")
+    ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--epochs", type=int, default=100)
+    ap.add_argument("--patience", type=int, default=15)
+    ap.add_argument("--batch", type=int, default=8)
+    ap.add_argument("--lr", type=float, default=1e-4)
+    ap.add_argument("--wd", type=float, default=1e-4)
+    ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--amp", choices=["auto", "on", "off"], default="auto",
+                    help="mixed precision. auto = ON for CUDA (project default, CLAUDE.md §8), "
+                         "OFF for MPS/CPU (demo Mac only: AMP measured 2.4x slower on M1)")
+    ap.add_argument("--device", default="auto")
+    ap.add_argument("--overfit", type=int, default=0, help="train AND evaluate on the first N train images, no aug")
+    ap.add_argument("--time-batches", type=int, default=0, help="speed test: time N training batches, then exit")
+    ap.add_argument("--resume", type=Path, default=None, help="run dir to continue from its last.pt")
+    return ap.parse_args()
+
+
+def pick_device(name: str) -> torch.device:
+    if name != "auto":
+        return torch.device(name)
+    if torch.cuda.is_available():
+        return torch.device("cuda")
+    if torch.backends.mps.is_available():
+        return torch.device("mps")
+    return torch.device("cpu")
+
+
+def sync(device: torch.device) -> None:
+    if device.type == "mps":
+        torch.mps.synchronize()
+    elif device.type == "cuda":
+        torch.cuda.synchronize()
+
+
+def seed_all(seed: int) -> None:
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+
+
+def sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()[:16]
+
+
+def git_state() -> str:
+    try:
+        rev = subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, text=True).strip()
+        dirty = subprocess.check_output(["git", "status", "--porcelain", "--", "."], cwd=ROOT, text=True).strip()
+        return rev + ("-dirty" if dirty else "")
+    except Exception:
+        return "unknown"
+
+
+def loader(ds, batch: int, shuffle: bool, workers: int, seed: int) -> DataLoader:
+    g = torch.Generator().manual_seed(seed)
+    return DataLoader(ds, batch_size=batch, shuffle=shuffle, num_workers=workers, generator=g,
+                      worker_init_fn=worker_init if workers else None,
+                      persistent_workers=workers > 0, drop_last=False)
+
+
+@torch.no_grad()
+def evaluate(model, dl, device, loss_fn, amp: bool) -> dict:
+    model.eval()
+    rows, losses = [], []
+    for b in dl:
+        x, y = b["image"].to(device), b["mask"].to(device)
+        with torch.autocast(device.type, dtype=torch.float16, enabled=amp):
+            logits = model(x)
+        losses.append(loss_fn(logits.float(), y).item() * len(x))
+        rows += per_image(torch.sigmoid(logits.float()).cpu(), y.cpu())
+    s = summarise(rows)
+    s["loss"] = sum(losses) / len(rows)
+    return s
+
+
+def main() -> None:
+    a = parse()
+    P = load_paths()
+    device = pick_device(a.device)
+    man_csv = P.derived_root / "manifest" / "manifest_v0.csv"
+    split_csv = P.derived_root / "splits" / "split_v0.csv"
+    cache = cache_root(P.derived_root)
+
+    resume = None
+    if a.resume:
+        resume = torch.load(a.resume / "last.pt", map_location="cpu", weights_only=False)
+        saved = resume["config"]
+        for k in ("exp", "arch", "encoder", "seed", "epochs", "patience", "batch", "lr", "wd", "amp", "overfit"):
+            setattr(a, k, saved[k])
+    if not isinstance(a.amp, bool):  # resumed runs already store the resolved bool
+        a.amp = {"on": True, "off": False}.get(a.amp, device.type == "cuda")
+    seed_all(a.seed)
+
+    tr_tab = load_split_table(man_csv, split_csv, "train")
+    va_tab = load_split_table(man_csv, split_csv, "val")
+    if a.overfit:
+        tr_tab = tr_tab[tr_tab.source_category != "Healthy"].head(a.overfit)  # lesion images
+        train_ds = SegDataset(tr_tab, cache, train=False)
+        val_ds = SegDataset(tr_tab, cache, train=False)
+    else:
+        train_ds = SegDataset(tr_tab, cache, train=True)
+        val_ds = SegDataset(va_tab, cache, train=False)
+    tr_dl = loader(train_ds, a.batch, True, a.workers, a.seed)
+    va_dl = loader(val_ds, a.batch, False, a.workers, a.seed)
+
+    model = build_model(a.arch, a.encoder, pretrained=True).to(device)
+    loss_fn = BCEDiceLoss()
+    opt = torch.optim.AdamW(model.parameters(), lr=a.lr, weight_decay=a.wd)
+    scaler = torch.amp.GradScaler(device.type, enabled=a.amp)
+
+    def train_step(b) -> float:
+        x, y = b["image"].to(device), b["mask"].to(device)
+        with torch.autocast(device.type, dtype=torch.float16, enabled=a.amp):
+            logits = model(x)
+        loss = loss_fn(logits.float(), y)
+        opt.zero_grad(set_to_none=True)
+        scaler.scale(loss).backward()
+        scaler.step(opt)
+        scaler.update()
+        return loss.item()
+
+    # ---------------------------------------------------------------- speed test
+    if a.time_batches:
+        model.train()
+        it, times = iter(tr_dl), []
+        for i in range(a.time_batches + 3):
+            b = next(it)
+            sync(device)
+            t0 = time.time()
+            train_step(b)
+            sync(device)
+            if i >= 3:  # skip warm-up batches
+                times.append(time.time() - t0)
+        sec = float(np.median(times))
+        n_tr = len(load_split_table(man_csv, split_csv, "train"))
+        epoch_s = sec * np.ceil(n_tr / a.batch) * (1 + len(va_tab) / n_tr / 3)  # val ~1/3 cost per image
+        mem = (torch.mps.driver_allocated_memory() / 1e9 if device.type == "mps" else
+               torch.cuda.max_memory_allocated() / 1e9 if device.type == "cuda" else float("nan"))
+        print(f"device={device} amp={a.amp} batch={a.batch}: {sec:.2f} s/batch ({a.batch / sec:.1f} img/s), "
+              f"GPU memory {mem:.1f} GB")
+        print(f"estimated epoch (train {n_tr} + val {len(va_tab)}): {epoch_s / 60:.1f} min; "
+              f"100 epochs = {epoch_s * 100 / 3600:.1f} h (early stopping usually ends sooner)")
+        return
+
+    # ---------------------------------------------------------------- run dir + record
+    if resume:
+        run_dir = a.resume
+    else:
+        tag = f"overfit{a.overfit}" if a.overfit else f"s{a.seed}"
+        run_dir = P.derived_root / "runs" / f"{a.exp}_{a.arch}-{a.encoder}_{tag}_{datetime.now():%Y%m%d-%H%M%S}"
+        run_dir.mkdir(parents=True)
+        cfg = {**{k: (str(v) if isinstance(v, Path) else v) for k, v in vars(a).items()},
+               "date": datetime.now().isoformat(timespec="seconds"), "device": str(device),
+               "git": git_state(), "dataset": P.dataset,
+               "manifest_sha256": sha256(man_csv), "split_csv": str(split_csv), "split_sha256": sha256(split_csv),
+               "n_train": len(train_ds), "n_val": len(val_ds), "input_size": 512, "loss": "BCE + soft Dice (batch)",
+               "optimizer": "AdamW, constant lr", "selection": "best val Dice (per image, lesion images)",
+               "torch": torch.__version__,
+               "note": "DEMO DATASET: pipeline test only, never an ulcer result (CLAUDE.md §3)"}
+        (run_dir / "config.json").write_text(json.dumps(cfg, indent=2))
+    print(f"run: {run_dir}\ndevice={device} train={len(train_ds)} val={len(val_ds)} seed={a.seed}")
+
+    start, best, bad, log = 1, -1.0, 0, []
+    if resume:
+        model.load_state_dict(resume["model"])
+        opt.load_state_dict(resume["opt"])
+        start, best, bad, log = resume["epoch"] + 1, resume["best"], resume["bad"], resume["log"]
+        print(f"resumed after epoch {resume['epoch']} (best val Dice {best:.4f})")
+
+    for ep in range(start, a.epochs + 1):
+        t0 = time.time()
+        model.train()
+        tl = [train_step(b) for b in tr_dl]
+        v = evaluate(model, va_dl, device, loss_fn, a.amp)
+        row = {"epoch": ep, "train_loss": float(np.mean(tl)), "val_loss": v["loss"], "val_dice": v["dice"],
+               "val_iou": v["iou"], "val_missed": v["missed"], "val_fp_any": v["fp_any"],
+               "val_fp_frac": v["fp_frac"], "sec": round(time.time() - t0, 1)}
+        improved = v["dice"] > best
+        if improved:
+            best, bad = v["dice"], 0
+            torch.save({"model": model.state_dict(), "epoch": ep, "val": v}, run_dir / "best.pt")
+        else:
+            bad += 1
+        row["best"] = improved
+        log.append(row)
+        pd.DataFrame(log).to_csv(run_dir / "log.csv", index=False)
+        torch.save({"model": model.state_dict(), "opt": opt.state_dict(), "epoch": ep, "best": best,
+                    "bad": bad, "log": log, "config": vars(a) | {"resume": None}}, run_dir / "last.pt")
+        print(f"ep {ep:3d} | train {row['train_loss']:.4f} | val loss {v['loss']:.4f} dice {v['dice']:.4f} "
+              f"iou {v['iou']:.4f} missed {v['missed']:.3f} | normal fp_any {v['fp_any']:.3f} "
+              f"| {row['sec']:.0f}s{' *' if improved else ''}", flush=True)
+        if bad >= a.patience:
+            print(f"early stop: no val Dice improvement for {a.patience} epochs")
+            break
+    print(f"best val Dice {best:.4f} -> {run_dir / 'best.pt'}")
+
+
+if __name__ == "__main__":
+    main()

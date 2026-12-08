@@ -60,7 +60,21 @@ still unconfirmed). Classification is NOT my part — segmentation is binary.
   rot +-15, scale 0.9-1.1, shift +-10%; brightness/contrast +-10% p0.5. No hue/colour shifts.
   Then letterbox 512 (pad 0) + ImageNet normalise. All 2,269 lesion images non-empty at 512
   (min 36 px, p5 1,027 px). Loader ~240 img/s with 4 workers (~9 s per train epoch).
-  Next: Step 8 (train baseline U-Net + ResNet34).
+  Step 8 code done 2026-12-08 — scripts/train_seg.py, src/oralseg/{model,metrics}.py.
+  Runs -> <derived_root>/runs/<exp>_<arch>-<enc>_s<seed>_<time>/ (config.json, log.csv,
+  best.pt, last.pt; --resume <dir>). Test split is never loaded during training.
+  Overfit check (8 lesion images, no aug): Dice 0.03 -> 0.98 in 150 epochs. PASSED.
+  Demo-Mac speed (M1, 8 GB, MPS, batch 8): fp32 1.74 s/batch, ~8 min/epoch, 5.0 GB.
+  AMP on MPS measured 2.4x slower, so --amp auto turns it off on MPS/CPU ONLY; on CUDA
+  (the server) it stays on, as §8 specifies. This is a Mac workaround, not a project setting.
+  Next: full SEG-01 run, seed 1 (~8 min/epoch, up to ~13.6 h).
+- WHERE THINGS RUN: the DEMO runs on my Mac (M1, 8 GB, Apple GPU/MPS) only because the
+  demo dataset's permission is local to this Mac. ALL REAL-DATA work (training, evaluation,
+  experiments) runs on the SERVER (CUDA GPU). Do NOT shape code, defaults or project
+  settings around the Mac: keep §4/§8 settings as written, keep code device-agnostic
+  (paths via configs/paths.yaml, device auto-detected, --workers/--batch as CLI options).
+  Any Mac-only workaround must be automatic for MPS/CPU or a CLI flag, labelled as such,
+  and must not change what the server does. Mac speed numbers say nothing about the server.
 - Local paths: raw data in ~/Documents/fyp/ (Images/, Annotation.json, two CSVs);
   derived outputs in ~/oral-seg-derived/. Set in configs/paths.yaml (git-ignored).
 - All .csv/.json are git-ignored by default; the demo manifest stays out of Git
@@ -295,7 +309,7 @@ wd 1e-4, batch 8, up to ~100 epochs with early stopping on validation Dice (pati
 - DataLoader workers get identical COPIES of the augmentation RNG: without
   worker_init_fn=oralseg.data.worker_init every worker (and every epoch) repeats the same
   'random' augmentations. Verified on this setup; regression test in tests/test_data.py.
-- On macOS, DataLoader workers need code in a .py file with an `if __name__ == "__main__":`
+- (Demo Mac only) On macOS, DataLoader workers need code in a .py file with an `if __name__ == "__main__":`
   guard (spawn start method); piped/stdin code crashes the workers.
 - For variant C use two sigmoid output channels, not softmax — a pixel can be both
   cavity and lesion.
@@ -310,7 +324,8 @@ wd 1e-4, batch 8, up to ~100 epochs with early stopping on validation Dice (pati
 6. Group: annotate oral cavity on our real data or not?
 7. Group: multi-lesion crop policy (largest component vs box over all vs one crop each)?
 8. Group + classification member: crop handover format, size, naming, fallback flag.
-9. Supervisor: approved compute location for real patient data (university GPU vs cloud).
+9. Real data runs on a server (decided). Still to confirm with supervisor: which server,
+   and that it is approved for patient data; set up its configs/paths.yaml there.
 10. Unknown: per-class patient counts — decides single split vs grouped cross-validation
     (rule of thumb: fewer than ~15-20 patients in a class means cross-validation).
 11. DECIDED 2026-12-08: most severe (OCA > OPMD > Benign > Healthy). Was: patient-level stratification label for the demo split — 193 patients span
