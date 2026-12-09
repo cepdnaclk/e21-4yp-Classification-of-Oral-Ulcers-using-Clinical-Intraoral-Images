@@ -1,8 +1,7 @@
 """Compare Level 1 (healthy / benign / suspicious) runs: augmentation x weighted loss x encoder.
 
 Reads every finished run named l1_<model>_aug<0|1>_w<0|1>_s<seed>_<size>.
-Per run: accuracy, macro F1 (+ patient-bootstrap 95% CI), per-class accuracy (= recall),
-healthy accuracy WITHOUT the C-prefix (Samsung) images, best epoch.
+Per run: accuracy, macro F1 (+ patient-bootstrap 95% CI), per-class accuracy (= recall), best epoch.
 Then mean +- SD over seeds for each configuration.
 
 Outputs in <derived_root>/cls/results/ and /figures/:
@@ -45,7 +44,6 @@ def main() -> None:
         p = pd.read_csv(d / "preds_val.csv", dtype={"image_id": str})
         p["pred"] = np.array(L1_CLASSES)[p[[f"p_{c}" for c in L1_CLASSES]].to_numpy().argmax(1)]
         rec = {c: float((p.loc[p.l1 == c, "pred"] == c).mean()) for c in L1_CLASSES}
-        nc = p[(p.l1 == "healthy") & (p.image_id.str[0] != "C")]
         cfgname = LABEL[(m["aug"], m["w"])]
         n_img, n_pat = len(p), p.patient_id.nunique()
         rows.append({"run": d.name, "model": m["model"], "config": cfgname, "seed": int(m["seed"]),
@@ -53,8 +51,7 @@ def main() -> None:
                      "accuracy": float((p.pred == p.l1).mean()),
                      "macro_f1": f1_score(p.l1, p.pred, labels=L1_CLASSES, average="macro"),
                      "macro_f1_ci": bootstrap_ci(p, "l1", "pred", L1_CLASSES),
-                     **{f"acc_{c}": v for c, v in rec.items()},
-                     "acc_healthy_without_C": float((nc.pred == "healthy").mean())})
+                     **{f"acc_{c}": v for c, v in rec.items()}})
         cms.setdefault((m["model"], cfgname), []).append(confusion_matrix(p.l1, p.pred, labels=L1_CLASSES))
     if not rows:
         raise SystemExit("no finished Level 1 runs found")
@@ -64,7 +61,7 @@ def main() -> None:
     figs.mkdir(parents=True, exist_ok=True)
     r.to_csv(out / "l1_runs.csv", index=False)
 
-    metrics = ["accuracy", "macro_f1", "acc_healthy", "acc_benign", "acc_suspicious", "acc_healthy_without_C"]
+    metrics = ["accuracy", "macro_f1", "acc_healthy", "acc_benign", "acc_suspicious"]
     g = r.groupby(["model", "config"])
     s = g[metrics].agg(["mean", "std"]).round(3)
     s[("n_seeds", "")] = g.size()
@@ -73,7 +70,7 @@ def main() -> None:
     pd.set_option("display.width", 200)
     print(f"Level 1, validation set ({n_img} images / {n_pat} patients). Per-class accuracy = recall.\n")
     show = r[["model", "config", "seed", "best_epoch", "accuracy", "macro_f1", "macro_f1_ci",
-              "acc_healthy", "acc_benign", "acc_suspicious", "acc_healthy_without_C"]].copy()
+              "acc_healthy", "acc_benign", "acc_suspicious"]].copy()
     show["config"] = pd.Categorical(show["config"], ORDER, ordered=True)
     print(show.sort_values(["model", "config", "seed"]).round(3).to_string(index=False))
     print("\nMean (SD) over seeds:")

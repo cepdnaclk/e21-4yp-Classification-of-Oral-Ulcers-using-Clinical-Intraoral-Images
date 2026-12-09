@@ -91,6 +91,7 @@ def main() -> None:
     ap.add_argument("--aug", choices=["on", "off"], default="on", help="training augmentation")
     ap.add_argument("--weighted", choices=["on", "off"], default="on", help="class-weighted loss")
     ap.add_argument("--keep-ckpt", action="store_true", help="keep best.pt after the run (saves disk if omitted)")
+    ap.add_argument("--force", action="store_true", help="re-run even if this run already finished")
     a = ap.parse_args()
     seed_all(a.seed)
 
@@ -111,6 +112,10 @@ def main() -> None:
         weights = np.ones(len(classes))
     run_id = f"{a.task}_{a.model}_aug{int(a.aug == 'on')}_w{int(a.weighted == 'on')}_s{a.seed}_{a.size}"
     out = P.derived_root / "cls" / "runs" / run_id
+    done_cfg = out / "config.json"
+    if done_cfg.exists() and "best_epoch" in json.loads(done_cfg.read_text()) and not a.force:
+        print(f"skip {run_id}: already finished (use --force to re-run)")
+        return
     out.mkdir(parents=True, exist_ok=True)
 
     name = ENCODERS[a.model]
