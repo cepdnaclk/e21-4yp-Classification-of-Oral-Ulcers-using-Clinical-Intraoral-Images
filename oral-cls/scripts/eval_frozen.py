@@ -32,7 +32,7 @@ from sklearn.preprocessing import StandardScaler
 
 from oralcls.data import FLAT_CLASSES, L1_CLASSES, L2_CLASSES, load_table
 from oralcls.encoders import ENCODERS
-from oralcls.metrics import bootstrap_ci, print_report, report, route
+from oralcls.metrics import bootstrap_ci, print_report, report, route, shortcut_check
 from oralseg.paths import load_paths
 
 C_GRID = [0.001, 0.003, 0.01, 0.03, 0.1, 0.3, 1.0]
@@ -129,16 +129,7 @@ def main() -> None:
           f"CI {res['two_level_end_to_end']['oca_recall_ci']}  |  flat {rf['per_class']['oca']['recall']:.3f} "
           f"CI {res['flat']['oca_recall_ci']}  (n={rf['per_class']['oca']['n']})")
 
-    # Shortcut check: is "healthy" recognised by camera / filename prefix instead of mucosa?
-    h = e[e.l1 == "healthy"].copy()
-    h["ok"] = h.l1_pred == "healthy"
-    h["prefix"] = h.image_id.str[0]
-    print("\nShortcut check, healthy recall by filename prefix (n):")
-    print(h.groupby("prefix")["ok"].agg(["mean", "size"]).round(3).to_string())
-    print("by device (top 6):")
-    top = h["device"].value_counts().head(6).index
-    print(h[h.device.isin(top)].groupby("device")["ok"].agg(["mean", "size"]).round(3).to_string())
-    res["shortcut_prefix"] = h.groupby("prefix")["ok"].agg(["mean", "size"]).round(4).to_dict()
+    res["shortcut"] = shortcut_check(e)
 
     out = P.derived_root / "cls" / "results"
     out.mkdir(parents=True, exist_ok=True)
