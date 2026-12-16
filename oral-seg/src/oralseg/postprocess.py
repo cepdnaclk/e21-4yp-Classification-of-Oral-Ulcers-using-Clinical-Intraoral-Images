@@ -7,8 +7,13 @@ Cleaning (rule-based, fixed before test):
      and never tuned on test (CLAUDE.md §9: too high deletes real small lesions)
 
 Crops: tight box around each cleaned region -> + margin on every side -> square (longer
-side) -> cut from the ORIGINAL photo, zero-padded where the square leaves the photo (the
-lesion stays centred) -> resize. No region left -> whole photo letterboxed, fallback = 1.
+side) -> cut from the ORIGINAL photo -> resize. No region left -> whole photo letterboxed,
+fallback = 1. Two crop modes (both kept: their effect on the classifier is not known yet):
+  pad   - square centred on the lesion, zero (black) where it leaves the photo
+  shift - square capped at the photo's short side and slid inside the photo, so the space
+          is filled with real tissue; black only if the region itself is longer than the
+          photo's short side. Black padding is more common on large lesions (OCA), so with
+          "pad" a classifier could learn "black border = cancer" (shortcut).
 """
 from __future__ import annotations
 
@@ -60,6 +65,38 @@ def square_box(x: int, y: int, w: int, h: int, margin: float) -> tuple[int, int,
     side = max(side, 1)
     cx, cy = x + w / 2, y + h / 2
     return int(round(cx - side / 2)), int(round(cy - side / 2)), side
+
+
+CROP_MODES = ("pad", "shift")
+
+
+def shift_box(x: int, y: int, w: int, h: int, margin: float, W: int, H: int) -> tuple[int, int, int]:
+    """Like square_box, but side capped at the photo's short side (never below the region's
+    longer side) and the square slid inside the photo. The region always stays fully inside."""
+    _, _, side = square_box(x, y, w, h, margin)
+    side = max(min(side, W, H), w, h)
+    cx, cy = x + w / 2, y + h / 2
+    x0, y0 = int(round(cx - side / 2)), int(round(cy - side / 2))
+    if side <= W:
+        x0 = min(max(x0, 0), W - side)
+    if side <= H:
+        y0 = min(max(y0, 0), H - side)
+    return x0, y0, side
+
+
+def crop_box(x: int, y: int, w: int, h: int, margin: float, W: int, H: int, mode: str) -> tuple[int, int, int]:
+    if mode == "pad":
+        return square_box(x, y, w, h, margin)
+    if mode == "shift":
+        return shift_box(x, y, w, h, margin, W, H)
+    raise ValueError(f"unknown crop mode {mode!r}, expected one of {CROP_MODES}")
+
+
+def pad_fraction(x0: int, y0: int, side: int, W: int, H: int) -> float:
+    """Share of the square (0-1) that lies outside the photo = black in the crop."""
+    ix = max(0, min(W, x0 + side) - max(0, x0))
+    iy = max(0, min(H, y0 + side) - max(0, y0))
+    return 1 - ix * iy / (side * side)
 
 
 def crop_square(img: np.ndarray, x0: int, y0: int, side: int) -> np.ndarray:

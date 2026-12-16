@@ -2,11 +2,13 @@ import sys
 from pathlib import Path
 
 import numpy as np
+import pytest
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from oralseg.postprocess import (clean, crop_square, letterbox_image, min_area_from_training,  # noqa: E402
-                                 regions, resize_square, square_box)
+from oralseg.postprocess import (clean, crop_box, crop_square, letterbox_image,  # noqa: E402
+                                 min_area_from_training, pad_fraction, regions, resize_square,
+                                 shift_box, square_box)
 
 
 def test_clean_removes_specks_keeps_small_real_lesion_fills_holes():
@@ -60,3 +62,31 @@ def test_resize_and_letterbox_shapes():
 
 def test_min_area_rule():
     assert abs(min_area_from_training(pd.Series(np.linspace(0, 1, 10001))) - 0.005) < 1e-9
+
+
+def test_shift_box_slides_inside_photo_and_keeps_region():
+    # region at the top-left edge of a 400x300 photo; pad mode would stick out
+    x, y, w, h = 0, 10, 60, 40
+    assert pad_fraction(*square_box(x, y, w, h, 0.15), 400, 300) > 0
+    x0, y0, side = shift_box(x, y, w, h, 0.15, 400, 300)
+    assert side == 78 and pad_fraction(x0, y0, side, 400, 300) == 0
+    assert x0 <= x and y0 <= y and x + w <= x0 + side and y + h <= y0 + side
+
+
+def test_shift_box_caps_at_short_side():
+    # big region: square with margin = 240 x 1.3 = 312 > photo height 300 -> capped at 300
+    x0, y0, side = shift_box(80, 30, 240, 200, 0.15, 400, 300)
+    assert side == 300 and y0 == 0 and pad_fraction(x0, y0, side, 400, 300) == 0
+    assert x0 <= 80 and 320 <= x0 + side
+
+
+def test_shift_box_pads_only_if_region_longer_than_short_side():
+    # region 350 wide in a 400x300 photo cannot fit any square inside the photo
+    x0, y0, side = shift_box(20, 50, 350, 100, 0.15, 400, 300)
+    assert side == 350 and 0 <= x0 <= 20 and pad_fraction(x0, y0, side, 400, 300) > 0
+
+
+def test_crop_box_pad_mode_unchanged_and_bad_mode():
+    assert crop_box(100, 200, 40, 20, 0.15, 1000, 1000, "pad") == square_box(100, 200, 40, 20, 0.15)
+    with pytest.raises(ValueError):
+        crop_box(0, 0, 1, 1, 0.15, 10, 10, "stretch")

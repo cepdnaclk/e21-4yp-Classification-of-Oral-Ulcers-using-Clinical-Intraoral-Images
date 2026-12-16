@@ -83,7 +83,7 @@ still unconfirmed). Classification is NOT my part — segmentation is binary.
   Demo run (5 epochs, val, meaningless as a result): Dice 0.49; small/medium/large 0.23/0.46/0.71;
   lesions detected 92%; normal images with any FP 84%.
   Step 10 done 2026-12-08 — src/oralseg/{postprocess,infer}.py, scripts/make_crops.py ->
-  <derived_root>/crops_v0/<run>/m<margin>_s<size>/<split>/ + crops_<split>.csv + gallery.
+  <derived_root>/crops_v0/<run>/m<margin>_s<size>_<mode>/<split>/ + crops_<split>.csv + gallery.
   Cleaning: fill enclosed holes, remove regions < min area. MIN AREA RULE (fixed from TRAINING
   lesion sizes before any cleaned result): 0.5 x 1st percentile of training lesion area = 0.03%
   of image (demo). Crops from PREDICTED masks: one per region, largest first (group decision
@@ -92,6 +92,13 @@ still unconfirmed). Classification is NOT my part — segmentation is binary.
   fallback=1. evaluate_seg.py now reports raw vs cleaned side by side (section 6).
   Demo (5-epoch model, val): cleaning changed almost nothing (FP regions are large, not specks);
   926 crops from 445 images; 92 of 109 normal images got false crops; 8 lesion images fell back.
+  CROP MODES (added 2026-12-16, both kept): --crop-mode pad (default, original: centred,
+  black outside the photo) and shift (square capped at the photo's short side, slid inside the
+  photo; black only if the region is longer than the short side). Reason: with pad, black
+  borders follow lesion size, so class (demo val: OCA 58%, OPMD 49%, Benign 33%, Healthy 28%
+  of crops padded) -> classifier shortcut risk "black border = cancer". Effect on the
+  classifier unknown -> classification members compare both; crops_<split>.csv has pad_pct.
+  Demo val: padded crops pad 356/901 (87 >25% black) vs shift 38/901 (1 >25%).
   ALL 10 DEMO STEPS DONE (pipeline end to end). Next: prepare comparison experiments for the
   server; ask supervisor §10 items 1-4; group decisions §10 items 7-8.
 - WHERE THINGS RUN: the DEMO runs on my Mac (M1, 8 GB, Apple GPU/MPS) only because the
@@ -359,7 +366,8 @@ comparisons; changing it means re-running every experiment.
 5. Clinicians: ulcer mask boundary — floor only, or floor + surrounding halo?
 6. Group: annotate oral cavity on our real data or not?
 7. Group: multi-lesion crop policy (largest component vs box over all vs one crop each)?
-8. Group + classification member: crop handover format, size, naming, fallback flag.
+8. Group + classification member: crop handover format, size, naming, fallback flag,
+   crop mode pad vs shift (compare on the classifier; see Step 10 record).
 9. Real data runs on a server (decided). Still to confirm with supervisor: which server,
    and that it is approved for patient data; set up its configs/paths.yaml there.
 10. Unknown: per-class patient counts — decides single split vs grouped cross-validation

@@ -2,14 +2,18 @@
 
 Per image: predict -> original resolution -> threshold 0.5 -> clean (fill holes, remove
 regions < min area from TRAINING lesion sizes) -> one crop per remaining region, largest
-first (box + margin, square, cut from the ORIGINAL photo, zero-padded at photo edges,
-resized). No region left -> the whole photo, letterboxed, fallback = 1.
+first (box + margin, square, cut from the ORIGINAL photo, resized). No region left -> the
+whole photo, letterboxed, fallback = 1.
+--crop-mode pad   (default) square centred on the lesion, black where it leaves the photo
+--crop-mode shift square capped at the photo's short side and slid inside the photo (real
+                  tissue instead of black). Both kept until the classifier compares them;
+                  pad_pct column = % of each crop that is black.
 
 Reads:  <run>/config.json + best.pt, manifest, split, cache, ORIGINAL photos
-Writes: <derived_root>/crops_v0/<run name>/m<margin%>_s<size>/<split>/<image_id>_c<k>.jpg
+Writes: <derived_root>/crops_v0/<run name>/m<margin%>_s<size>_<mode>/<split>/<image_id>_c<k>.jpg
         .../crops_<split>.csv     handover table (one row per crop)
         .../gallery_<split>.html  local picture check (LOCAL ONLY: patient images)
-Run:    .venv/bin/python scripts/make_crops.py --run <run_dir> [--split val] [--margin 0.15] [--size 512]
+Run:    .venv/bin/python scripts/make_crops.py --run <run_dir> [--split val] [--margin 0.15] [--size 512] [--crop-mode pad|shift]
 
 Crops come from PREDICTED masks, never reference masks (CLAUDE.md §5): reference-mask crops
 would score a perfect segmenter that does not exist in real use.
@@ -33,8 +37,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from oralseg.evaluate import predict_threshold, to_original  # noqa: E402
 from oralseg.infer import letterbox_boxes, load_run, pick_device, predict, split_table, training_lesion_sizes  # noqa: E402
 from oralseg.io import load_image  # noqa: E402
-from oralseg.postprocess import (clean, crop_square, letterbox_image, min_area_from_training,  # noqa: E402
-                                 regions, resize_square, square_box)
+from oralseg.postprocess import (CROP_MODES, clean, crop_box, crop_square, letterbox_image,  # noqa: E402
+                                 min_area_from_training, pad_fraction, regions, resize_square)
 from oralseg.paths import load_paths  # noqa: E402
 
 P = load_paths()
@@ -58,15 +62,15 @@ def crop_job(job: dict) -> list[dict]:
         cv2.imwrite(str(out_dir / name), cv2.cvtColor(crop, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 95])
         return [{"image_id": iid, "crop_path": name, "component_rank": 0, "n_regions": 0, "fallback": 1,
                  "x": 0, "y": 0, "w": W, "h": H, "crop_x0": 0, "crop_y0": 0, "crop_side": max(H, W),
-                 "area_pct": 0.0, "mean_prob": float("nan")}]
+                 "pad_pct": 100 * (1 - min(H, W) / max(H, W)), "area_pct": 0.0, "mean_prob": float("nan")}]
     for k, r in enumerate(regs, 1):
-        x0, y0, side = square_box(r["x"], r["y"], r["w"], r["h"], job["margin"])
+        x0, y0, side = crop_box(r["x"], r["y"], r["w"], r["h"], job["margin"], W, H, job["mode"])
         crop = resize_square(crop_square(img, x0, y0, side), job["size"])
         name = f"{iid}_c{k}.jpg"
         cv2.imwrite(str(out_dir / name), cv2.cvtColor(crop, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 95])
         rows.append({"image_id": iid, "crop_path": name, "component_rank": k, "n_regions": len(regs), "fallback": 0,
                      "x": r["x"], "y": r["y"], "w": r["w"], "h": r["h"], "crop_x0": x0, "crop_y0": y0,
-                     "crop_side": side, "area_pct": r["area_pct"], "mean_prob": r["mean_prob"]})
+                     "crop_side": side, "pad_pct": 100 * pad_fraction(x0, y0, side, W, H), "area_pct": r["area_pct"], "mean_prob": r["mean_prob"]})
     return rows
 
 
@@ -78,6 +82,8 @@ def main() -> None:
     ap.add_argument("--confirm-test", action="store_true")
     ap.add_argument("--margin", type=float, default=0.15, help="context on each side, fraction of box (SEG-07: 0/0.15/0.3)")
     ap.add_argument("--size", type=int, default=512, help="crop side in pixels (classification member decides)")
+    ap.add_argument("--crop-mode", default="pad", choices=CROP_MODES,
+                    help="pad: centred, black outside the photo; shift: slid inside the photo (see docstring)")
     ap.add_argument("--max-crops", type=int, default=0, help="max crops per image, largest first (0 = all)")
     ap.add_argument("--batch", type=int, default=8)
     ap.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 2))
@@ -96,15 +102,15 @@ def main() -> None:
     probs = predict(model, tab, P.derived_root, dev, a.batch)
     min_area = min_area_from_training(training_lesion_sizes(P.derived_root)[1])
     print(f"predicted {len(probs)} images ({a.split}); min region {min_area:.4f}% of image; "
-          f"margin {a.margin:.0%}; size {a.size}")
+          f"margin {a.margin:.0%}; size {a.size}; crop mode {a.crop_mode}")
 
-    root = P.derived_root / "crops_v0" / a.run.name / f"m{round(a.margin * 100)}_s{a.size}"
+    root = P.derived_root / "crops_v0" / a.run.name / f"m{round(a.margin * 100)}_s{a.size}_{a.crop_mode}"
     out_dir = root / a.split
     out_dir.mkdir(parents=True, exist_ok=True)
     boxes = letterbox_boxes(tab)
     jobs = [{"image_id": r.image_id, "orig_path": r.orig_path, "h": int(r.height), "w": int(r.width),
              "prob": probs[r.image_id], "box": boxes[(r.cache_h, r.cache_w)], "min_area_pct": min_area,
-             "margin": a.margin, "size": a.size, "max_crops": a.max_crops, "out_dir": str(out_dir)}
+             "margin": a.margin, "size": a.size, "max_crops": a.max_crops, "mode": a.crop_mode, "out_dir": str(out_dir)}
             for r in tab.itertuples()]
     rows = []
     with ProcessPoolExecutor(a.workers) as ex:
@@ -113,7 +119,7 @@ def main() -> None:
     df = pd.DataFrame(rows).merge(tab[["image_id", "patient_id", "split"]], on="image_id")
     df.insert(1, "split", df.pop("split"))
     df.insert(2, "patient_id", df.pop("patient_id"))
-    df["margin"], df["crop_size"] = a.margin, a.size
+    df["margin"], df["crop_size"], df["crop_mode"] = a.margin, a.size, a.crop_mode
     df["run"], df["ckpt"], df["min_area_pct"] = a.run.name, a.ckpt, min_area
     df.to_csv(root / f"crops_{a.split}.csv", index=False)
 
@@ -126,6 +132,9 @@ def main() -> None:
           f"fallback (nothing found) {int(((per_img.fb == 1) & ~is_n).sum())}")
     print(f"  normal images: {is_n.sum()} | fallback (correctly empty) {int(((per_img.fb == 1) & is_n).sum())} | "
           f"with false crops {int(((per_img.fb == 0) & is_n).sum())}")
+    reg = df[df.fallback == 0]
+    print(f"  black padding (region crops): any {int((reg.pad_pct > 0).sum())} of {len(reg)} | "
+          f">10% {int((reg.pad_pct > 10).sum())} | >25% {int((reg.pad_pct > 25).sum())}")
     print(f"  crops per image (when >=1): " + str(per_img.loc[per_img.fb == 0, "n"].value_counts().sort_index().to_dict()))
 
     # ---------------------------------------------------------------- local gallery
@@ -142,11 +151,12 @@ def main() -> None:
              ".g{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:10px}"
              "figure{margin:0}img{width:100%;border:1px solid #333}figcaption{font-size:12px;color:#aaa}</style>",
              f"<h1>Crops &middot; {html.escape(a.run.name)} &middot; {a.split} &middot; margin {a.margin:.0%} &middot; "
-             f"{a.size}px</h1><p>From PREDICTED masks. Patient images: keep on this computer, never upload.</p>"]
+             f"{a.size}px &middot; mode {a.crop_mode}</h1><p>From PREDICTED masks. Patient images: keep on this computer, never upload.</p>"]
     for title, d in secs:
         parts.append(f"<h2>{html.escape(title)} ({len(d)})</h2><div class=g>")
         for r in d.itertuples():
             cap = (f"{r.image_id} #{r.component_rank} &middot; {r.area_pct:.2f}% &middot; p={r.mean_prob:.2f}"
+                   + (f" &middot; black {r.pad_pct:.0f}%" if r.pad_pct > 0 else "")
                    if not r.fallback else f"{r.image_id} &middot; full image (fallback)")
             parts.append(f'<figure><img loading=lazy src="{a.split}/{html.escape(r.crop_path)}"><figcaption>{cap}'
                          "</figcaption></figure>")
