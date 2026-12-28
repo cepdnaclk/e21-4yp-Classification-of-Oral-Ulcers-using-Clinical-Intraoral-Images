@@ -31,10 +31,12 @@ still unconfirmed). Classification is NOT my part — segmentation is binary.
 
 ## 2. Current status
 
-- Real ulcer dataset: NOT yet available. Per-class counts unknown.
+- Real dataset: raw images and Excel sheets ARE on the server (2026-12-28). Annotations
+  NOT yet available. Per-class patient counts still unknown.
+- NOW: working through §2a (real data, before annotations). Update its status column as
+  work happens.
 - No experiments have been run. Nothing below is a result.
-- Working now on a DEMO run using Devindi's dataset to build and debug the
-  pipeline end to end before the real data arrives.
+- The DEMO run (Devindi's dataset) is finished; it built and debugged the pipeline.
 - Demo plan progress: Step 1 (setup) done. Step 2 (inspect data) done —
   scripts/inspect_data.py, report in <derived_root>/reports/step02_inspect.txt.
   Step 3 (manifest) done — scripts/build_manifest_demo.py ->
@@ -111,12 +113,66 @@ still unconfirmed). Classification is NOT my part — segmentation is binary.
 - Dataset-specific settings live ONLY in configs/datasets.yaml (tracked; category column,
   split label + severity order, review notes), selected by `dataset:` in paths.yaml. Normal image
   = manifest level1_label == "normal" (oralseg.manifest.is_normal), never a dataset's own label.
-  Real data needs: a new manifest builder, possibly a new annotation reader in make_masks.py,
-  a datasets.yaml block, and paths.yaml on the server. Everything else runs unchanged.
-- Local paths: raw data in ~/Documents/fyp/ (Images/, Annotation.json, two CSVs);
+  Real data needs: a manifest adapter for release v1.0 (§2a R5), possibly a new annotation
+  reader in make_masks.py, a datasets.yaml block, and paths.yaml on the server. Everything else runs unchanged.
+- Server raw data: /new-home/e21/e21442/oral-ulcer-raw (35 SL folders; READ-ONLY originals,
+  work on a copy).
+- Demo-Mac paths: raw data in ~/Documents/fyp/ (Images/, Annotation.json, two CSVs);
   derived outputs in ~/oral-seg-derived/. Set in configs/paths.yaml (git-ignored).
 - All .csv/.json are git-ignored by default; the demo manifest stays out of Git
   (permission is local-only). Real-data manifest: decide later, add with `git add -f`.
+
+## 2a. Current plan: real data, until the annotations arrive
+
+Source of truth = the group's cleaned release **v1.0**, built by the `fyp_dataprep` repo
+(received as `fyp_dataprep.bundle` + SETUP_NEW_MEMBER.md). Do NOT redo its cleaning or
+build a second manifest from the raw folders. Duplicates and blurred images were already
+handled there by the group. We rebuild v1.0 on the server from the raw data; the cleaned
+images do not need uploading.
+
+| # | Step | Status (2026-12-28) |
+|---|---|---|
+| R1 | Copy `fyp_dataprep.bundle` to the server, clone it, read its CLAUDE.md + DATASET_LOG.md | DONE 2026-12-28: cloned to /new-home/e21/e21442/fyp-dataprep; both tags present |
+| R2 | Rebuild v1.0 from a COPY of the raw data and verify it (checks below) | IN PROGRESS 2026-12-28: copy, venv, inventory and linking running |
+| R3 | Read the log: reused patient IDs, near-duplicates, diagnosis mapping (see below) | DONE 2026-12-28 |
+| R4 | Server setup for oral-seg: Linux venv, configs/paths.yaml | not started |
+| R5 | Adapter: v1.0 images.csv -> manifest (§7) + `real_ulcer_v1` block in datasets.yaml | not started |
+| R6 | Class labels approved by a clinician; count PATIENTS per class | not started |
+| R7 | Choose single split vs grouped CV (§10 item 10); freeze the patient-level split | not started |
+| R8 | Sample annotation export -> write and test the reader; cache images; preview PRE-02..04 | not started |
+
+When the first annotation batch arrives: masks -> overlay review -> overfit check -> SEG-01.
+Review the first batch's overlays before the remaining batches are annotated.
+
+R2 checks (from SETUP_NEW_MEMBER.md; stop and report if any differs, never "fix" the data):
+- tags `v1.0` and `batch01` exist; inventory 6,713 images, 0 unreadable
+- manual corrections used: 134; Phase 5: images 5733, patients 1299, batches 27
+- image-ID hash `f8f4f18286a6` (proves the same image IDs, NOT identical image contents)
+- 5,733 images built, and 05b_check_deid.py prints PASS
+- The manual is for Windows CMD. On the server run the Python commands inside the .bat
+  files directly; do not edit that repo's scripts or decision files.
+- v1.0 is FROZEN: any change is a new version, agreed with the group and logged. Never
+  commit its images, Excel files, reports/, release/ or *_LOCAL_ONLY* files.
+
+R3 findings (source: fyp-dataprep/DATASET_LOG.md):
+- Patient numbers restart in each folder. RESOLVED there: patient key = folder + prefix +
+  number, merged by hospital number where one exists. SL 20-39 have no hospital numbers, so a
+  patient numbered twice there cannot be detected.
+- Folders SL 07-15 are excluded (no patient key): 912 images.
+- Near-duplicates were reviewed: 32 cross-patient look-alike pairs were judged different
+  people. Accepted leakage risk; do a sensitivity check after training.
+- Diagnoses are NOT mapped: 285 raw values, 0% mapped. The mapping will arrive as v1.1 (same
+  images, new label columns). The class scheme is a supervisor/clinician decision.
+- Ulcers are rare: 16 traumatic patients (30 images) in the whole dataset; RAU fits no Level 2 class.
+- SL 46 is a batch-effect risk (blurrier, holds most malignant cases): report results per batch.
+- Annotation batch 01 = 2,004 images / 464 patients, chosen to over-represent likely ulcers; its
+  class mix is NOT the dataset's. Upload was pending supervisor approval on 2026-12-18.
+- image_id = first 8 characters of the original file's SHA-256: join annotations on it.
+- 05b_check_deid.py is named in the manual but is NOT in the bundle: ask KT for it.
+- v1.0 removes EXIF, so device/capture_date (§7) are unavailable from the release; use `batch`.
+
+Existing scripts hard-code `_v0` paths: give the real data its own derived_root so demo and
+real outputs never mix.
 
 ## 3. Demo dataset (development only)
 
@@ -368,8 +424,8 @@ comparisons; changing it means re-running every experiment.
 7. Group: multi-lesion crop policy (largest component vs box over all vs one crop each)?
 8. Group + classification member: crop handover format, size, naming, fallback flag,
    crop mode pad vs shift (compare on the classifier; see Step 10 record).
-9. Real data runs on a server (decided). Still to confirm with supervisor: which server,
-   and that it is approved for patient data; set up its configs/paths.yaml there.
+9. DECIDED 2026-12-28: this server is APPROVED for patient data (confirmed by me). Still to
+   do: set up its configs/paths.yaml (§2a R4). GPUs are shared; check they are free first.
 10. Unknown: per-class patient counts — decides single split vs grouped cross-validation
     (rule of thumb: fewer than ~15-20 patients in a class means cross-validation).
 11. DECIDED 2026-12-08: most severe (OCA > OPMD > Benign > Healthy). Was: patient-level stratification label for the demo split — 193 patients span
@@ -384,3 +440,5 @@ comparisons; changing it means re-running every experiment.
 - Explain intuition first, then the maths and implementation.
 - Flag leakage, class imbalance, overfitting and evaluation risks as they arise.
 - One step at a time; verify each step works before moving on.
+- ALWAYS keep this file current: whenever work starts, finishes or a decision is made, update
+  §2/§2a (status, date, outcome) in the same session, without being asked.
