@@ -10,7 +10,7 @@ Uses ONLY train (learning) and val (model selection). The test split is never lo
 Stages (CLAUDE.md §6 step 8):
   overfit check: .venv/bin/python scripts/train_seg.py --overfit 8 --epochs 150
   speed test:    .venv/bin/python scripts/train_seg.py --time-batches 30
-  full run:      .venv/bin/python scripts/train_seg.py --seed 1
+  full run:      .venv/bin/python scripts/train_seg.py --exp SEG-01 --seed 1   (ids: configs/experiments.yaml)
   resume:        .venv/bin/python scripts/train_seg.py --resume <run_dir>
 """
 from __future__ import annotations
@@ -32,6 +32,7 @@ from torch.utils.data import DataLoader, Subset
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
+from oralseg.experiments import load_experiments  # noqa: E402
 from oralseg.manifest import is_normal  # noqa: E402
 from oralseg.data import SegDataset, cache_root, load_split_table, worker_init  # noqa: E402
 from oralseg.metrics import per_image, summarise  # noqa: E402
@@ -41,9 +42,9 @@ from oralseg.paths import load_paths  # noqa: E402
 
 def parse() -> argparse.Namespace:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--exp", default="SEG-01")
-    ap.add_argument("--arch", default="unet")
-    ap.add_argument("--encoder", default="resnet34")
+    ap.add_argument("--exp", default="SEG-01", help="id from configs/experiments.yaml, or a free name for a test run")
+    ap.add_argument("--arch", default=None, help="only with a free --exp name; planned experiments fix it")
+    ap.add_argument("--encoder", default=None, help="as --arch")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--epochs", type=int, default=100)
     ap.add_argument("--patience", type=int, default=15)
@@ -63,6 +64,33 @@ def parse() -> argparse.Namespace:
     ap.add_argument("--time-batches", type=int, default=0, help="speed test: time N training batches, then exit")
     ap.add_argument("--resume", type=Path, default=None, help="run dir to continue from its last.pt")
     return ap.parse_args()
+
+
+RECIPE_KEYS = ("arch", "encoder", "targets", "enhance", "noise_aug")
+
+
+def apply_recipe(a: argparse.Namespace) -> None:
+    exps = load_experiments()
+    if a.exp in exps:
+        if a.arch or a.encoder:
+            sys.exit(f"{a.exp} is defined in configs/experiments.yaml; do not pass --arch/--encoder.")
+        if exps[a.exp]["blocked"]:
+            sys.exit(f"{a.exp} cannot run yet: {exps[a.exp]['blocked']}")
+        recipe = exps[a.exp]["recipe"]
+    else:
+        recipe = dict(exps["SEG-01"]["recipe"])
+        recipe.update({k: v for k, v in (("arch", a.arch), ("encoder", a.encoder)) if v})
+    for k in RECIPE_KEYS:
+        setattr(a, k, recipe[k])
+
+
+def check_cavity(cache: Path, tables: list[pd.DataFrame]) -> None:
+    """Variant C: an unannotated cavity is an all-zero mask, which would teach 'no mouth here'."""
+    meta = pd.read_csv(cache / "cache_meta_v0.csv", dtype={"image_id": str}).set_index("image_id")
+    ids = pd.concat(tables)["image_id"]
+    n = int((meta["cavity_px_full"].reindex(ids).fillna(0) == 0).sum())
+    if n:
+        sys.exit(f"{n} of {len(ids)} train/val images have no cavity annotation; this experiment needs them all.")
 
 
 def pick_device(name: str) -> torch.device:
@@ -105,11 +133,14 @@ def loader(ds, batch: int, shuffle: bool, workers: int, seed: int) -> DataLoader
     g = torch.Generator().manual_seed(seed)
     return DataLoader(ds, batch_size=batch, shuffle=shuffle, num_workers=workers, generator=g,
                       worker_init_fn=worker_init if workers else None,
-                      persistent_workers=workers > 0, drop_last=False)
+                      persistent_workers=workers > 0,
+                      # BatchNorm in DeepLab crashes on a training batch of ONE image, so skip only that case.
+                      drop_last=shuffle and len(ds) % batch == 1 and len(ds) > batch)
 
 
 @torch.no_grad()
-def evaluate(model, dl, device, loss_fn, amp: bool) -> dict:
+def evaluate(model, dl, device, loss_fn, amp: bool, ch: int = 0) -> dict:
+    """ch = lesion channel. Metrics are always on the lesion only, also for variant C."""
     model.eval()
     rows, losses = [], []
     for b in dl:
@@ -117,7 +148,7 @@ def evaluate(model, dl, device, loss_fn, amp: bool) -> dict:
         with torch.autocast(device.type, dtype=torch.float16, enabled=amp):
             logits = model(x)
         losses.append(loss_fn(logits.float(), y).item() * len(x))
-        rows += per_image(torch.sigmoid(logits.float()).cpu(), y.cpu())
+        rows += per_image(torch.sigmoid(logits.float()[:, ch:ch + 1]).cpu(), y[:, ch:ch + 1].cpu())
     s = summarise(rows)
     s["loss"] = sum(losses) / len(rows)
     return s
@@ -135,26 +166,33 @@ def main() -> None:
     if a.resume:
         resume = torch.load(a.resume / "last.pt", map_location="cpu", weights_only=False)
         saved = resume["config"]
-        for k in ("exp", "arch", "encoder", "seed", "epochs", "patience", "batch", "lr", "wd", "amp", "overfit",
+        for k in RECIPE_KEYS:  # runs made before experiments.yaml have only arch and encoder
+            setattr(a, k, saved.get(k, {"targets": ["lesion"], "enhance": "none", "noise_aug": False}.get(k)))
+        for k in ("exp", "seed", "epochs", "patience", "batch", "lr", "wd", "amp", "overfit",
                   "lr_patience", "lr_factor", "min_lr"):
             setattr(a, k, saved[k])
+    else:
+        apply_recipe(a)
     if not isinstance(a.amp, bool):  # resumed runs already store the resolved bool
         a.amp = {"on": True, "off": False}.get(a.amp, device.type == "cuda")
     seed_all(a.seed)
 
     tr_tab = load_split_table(man_csv, split_csv, "train")
     va_tab = load_split_table(man_csv, split_csv, "val")
+    if "cavity" in a.targets:
+        check_cavity(cache, [tr_tab, va_tab])
+    prep = dict(targets=tuple(a.targets), enhance=a.enhance)
     if a.overfit:
         tr_tab = tr_tab[~is_normal(tr_tab)].head(a.overfit)  # lesion images
-        train_ds = SegDataset(tr_tab, cache, train=False)
-        val_ds = SegDataset(tr_tab, cache, train=False)
+        train_ds = SegDataset(tr_tab, cache, train=False, **prep)
+        val_ds = SegDataset(tr_tab, cache, train=False, **prep)
     else:
-        train_ds = SegDataset(tr_tab, cache, train=True)
-        val_ds = SegDataset(va_tab, cache, train=False)
+        train_ds = SegDataset(tr_tab, cache, train=True, noise_aug=a.noise_aug, **prep)
+        val_ds = SegDataset(va_tab, cache, train=False, **prep)
     tr_dl = loader(train_ds, a.batch, True, a.workers, a.seed)
     va_dl = loader(val_ds, a.batch, False, a.workers, a.seed)
 
-    model = build_model(a.arch, a.encoder, pretrained=True).to(device)
+    model = build_model(a.arch, a.encoder, pretrained=True, classes=len(a.targets)).to(device)
     loss_fn = BCEDiceLoss()
     opt = torch.optim.AdamW(model.parameters(), lr=a.lr, weight_decay=a.wd)
     scaler = torch.amp.GradScaler(device.type, enabled=a.amp)
@@ -210,8 +248,9 @@ def main() -> None:
                "n_train": len(train_ds), "n_val": len(val_ds), "input_size": 512, "loss": "BCE + soft Dice (batch)",
                "optimizer": "AdamW", "lr_schedule": f"ReduceLROnPlateau(val Dice, factor {a.lr_factor}, "
                f"patience {a.lr_patience}, min_lr {a.min_lr})", "selection": "best val Dice (per image, lesion images)",
-               "torch": torch.__version__,
-               "note": "DEMO DATASET: pipeline test only, never an ulcer result (CLAUDE.md §3)"}
+               "torch": torch.__version__, "n_params": sum(p.numel() for p in model.parameters())}
+        if "demo" in P.dataset:
+            cfg["note"] = "DEMO DATASET: pipeline test only, never an ulcer result (CLAUDE.md §3)"
         (run_dir / "config.json").write_text(json.dumps(cfg, indent=2))
     print(f"run: {run_dir}\ndevice={device} train={len(train_ds)} val={len(val_ds)} seed={a.seed}")
 
@@ -227,7 +266,7 @@ def main() -> None:
         t0 = time.time()
         model.train()
         tl = [train_step(b) for b in tr_dl]
-        v = evaluate(model, va_dl, device, loss_fn, a.amp)
+        v = evaluate(model, va_dl, device, loss_fn, a.amp, ch=list(a.targets).index("lesion"))
         lr_now = opt.param_groups[0]["lr"]
         sched.step(v["dice"])
         row = {"epoch": ep, "lr": lr_now, "train_loss": float(np.mean(tl)), "val_loss": v["loss"], "val_dice": v["dice"],

@@ -143,6 +143,9 @@ now broken; v1.1 (diagnosis labels) may have to be built by a member who still h
 | R3 | Read the log: reused patient IDs, near-duplicates, diagnosis mapping (see below) | DONE 2026-12-28 |
 | R4 | Server setup for oral-seg: Linux venv, configs/paths.yaml | DONE 2026-12-29: use `/var/tmp/e21442-oral-seg/venv/bin/python` (local disk; the .venv on /new-home did not load torch within 90 s; rebuild from requirements.txt if lost). paths.yaml -> v1.0, outputs -> /new-home/e21/e21442/oral-seg-derived-real; annotations_json may be null until annotations arrive. check_setup OK (5,733 images, CUDA, 3 GPUs), 58 tests pass, small U-Net AMP step on GPU OK. Open: ask the admin for a group-only /scratch1 folder before R8 |
 | R5 | Adapter: v1.0 images.csv -> manifest (§7) + `real_ulcer_v1` block in datasets.yaml | DONE 2026-12-29: scripts/build_manifest_real.py -> <derived_root>/manifest/manifest_v0.csv (5,733 images, 1,299 patients, 27 batches; re-compared with images.csv, 0 differences). Every image is include=False `awaiting_annotation` and level1/level2 = NA until R6/R8. `split_severity: null` blocks make_split until R7. All file names checked, only 100 random images opened: run `--check-all` once before R8 (~30 min on a busy disk; build_cache does not compare sizes). 15 patients appear in more than one batch |
+| R5b | PRE-01 data exploration (descriptive, no images selected or excluded) | DONE 2026-12-29: scripts/explore_release.py -> <derived_root>/reports/explore_v1.0.txt. Median 4000x3000, 92% are 4:3 (25% padding at 512); 1 image < 512 px, 28 < 1024 px. Images/patient median 4, max 27; 332 patients have one image. Blur: SL46 9.6% (82 of 172 flagged), SL52 20% low_res. IMPORTANT: image category and histopathology were recorded ONLY in SL40 and SL46, so "SL46 holds most malignant cases" may partly be a recording effect; check once labels exist |
+| R5c | Enhancement previews for PRE-02..04 (looking only; nothing adopted) | PREVIEWS DONE 2026-12-29, my visual review pending: src/oralseg/enhance.py (lightness channel only, untuned) + scripts/preview_enhance.py -> <derived_root>/previews/enhance (15 panels, measures.csv; 36 images). Median vs original: sharpen 2.8x sharpness, 1.8x noise; CLAHE 3.5x, 2.2x; all denoisers lose more sharpness than noise. High-pass alone destroys colour: rejected as input. Gamma (brightness) is an EXTRA candidate, not in the group's PRE list. Whether any method helps can only be decided with masks |
+| R5d | Comparison experiments built, waiting for data | DONE 2026-12-29: configs/experiments.yaml (baseline + exactly one change, enforced); `train_seg.py --exp <id> --seed <n>`; scripts/compare_runs.py (mean +- SD over seeds, paired difference from SEG-01 with patient bootstrap, refuses unfair comparisons); scripts/bench_models.py. All 15 runnable ids passed train -> evaluate -> compare on SYNTHETIC images (scores meaningless). SEG-05 blocked: supervisor decision (§10 item 3). SEG-06 refuses images without a cavity mask. Small U-Net has no ImageNet weights, so SEG-04a compares size and pretraining together. Fixed: runs are no longer all stamped "DEMO DATASET"; a last training batch of ONE image is skipped (DeepLab crash). Batch 8 at 512: 2.1-5.6 GB GPU. $ORALSEG_PATHS selects another paths file |
 | R6 | Class labels approved by a clinician; count PATIENTS per class | not started |
 | R7 | Choose single split vs grouped CV (§10 item 10); freeze the patient-level split | not started |
 | R8 | Sample annotation export -> write and test the reader; cache images; preview PRE-02..04 | not started |
@@ -355,11 +358,14 @@ and dates and keeps no history).
 For the demo dataset, map its own fields onto this schema rather than inventing a
 different one — the goal is code that works unchanged on the real data.
 
-## 8. Experiments (all proposed; none run)
+## 8. Experiments (all proposed; only PRE-01, a measurement, is done)
+
+Exact settings live in configs/experiments.yaml (SEG-03/04 and PRE-04 are split into a/b/c there;
+PRE-06 gamma is an extra idea the group has not agreed). SEG-07 is not in it: it needs the classifier.
 
 | ID | Experiment |
 |---|---|
-| PRE-01 | Measure image sizes and EXIF rotation |
+| PRE-01 | Measure image sizes (done for v1.0, §2a R5b; EXIF rotation was already applied and removed in the release) |
 | PRE-02 | CLAHE on the lightness channel vs none |
 | PRE-03 | Sharpening / edge enhancement vs none |
 | PRE-04 | Denoising (low-pass: Gaussian / median / bilateral) vs none |

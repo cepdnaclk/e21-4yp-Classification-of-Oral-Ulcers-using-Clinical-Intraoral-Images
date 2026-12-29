@@ -38,7 +38,10 @@ def split_table(derived_root: Path, split: str) -> pd.DataFrame:
 
 def load_run(run: Path, ckpt: str, device: torch.device):
     cfg = json.loads((Path(run) / "config.json").read_text())
-    model = build_model(cfg["arch"], cfg["encoder"], pretrained=False)
+    targets = tuple(cfg.get("targets", ["lesion"]))  # runs made before experiments.yaml have no recipe keys
+    model = build_model(cfg["arch"], cfg["encoder"], pretrained=False, classes=len(targets))
+    # Kept on the model so predict() cannot forget the preprocessing this run was trained with.
+    model.recipe = {"targets": targets, "enhance": cfg.get("enhance", "none")}
     ck = torch.load(Path(run) / ckpt, map_location="cpu", weights_only=False)
     model.load_state_dict(ck["model"])
     return model.to(device).eval(), ck, cfg
@@ -47,11 +50,12 @@ def load_run(run: Path, ckpt: str, device: torch.device):
 @torch.no_grad()
 def predict(model, tab: pd.DataFrame, derived_root: Path, device: torch.device, batch: int = 8) -> dict:
     """image_id -> 512x512 letterboxed lesion probability (float16)."""
-    ds = SegDataset(tab, cache_root(derived_root), train=False)
+    ds = SegDataset(tab, cache_root(derived_root), train=False, enhance=model.recipe["enhance"])
+    ch = model.recipe["targets"].index("lesion")
     dl = DataLoader(ds, batch_size=batch, shuffle=False, num_workers=2, worker_init_fn=worker_init)
     probs = {}
     for b in dl:
-        p = torch.sigmoid(model(b["image"].to(device)).float()).cpu().numpy()[:, 0]
+        p = torch.sigmoid(model(b["image"].to(device)).float()).cpu().numpy()[:, ch]
         for iid, pi in zip(b["image_id"], p):
             probs[iid] = pi.astype(np.float16)
     return probs

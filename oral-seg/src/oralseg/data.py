@@ -22,6 +22,8 @@ import pandas as pd
 import torch
 from torch.utils.data import Dataset
 
+from oralseg.enhance import METHODS
+
 CACHE_SIZE = 1024
 INPUT_SIZE = 512
 IMAGENET_MEAN = (0.485, 0.456, 0.406)
@@ -76,9 +78,17 @@ def augmentations() -> list:
     ]
 
 
-def build_transforms(train: bool, size: int = INPUT_SIZE) -> A.Compose:
+def noise_augmentation() -> list:
+    """PRE-05 only, not in the baseline. Std is a fraction of 255; conventional, not tuned."""
+    return [A.GaussNoise(std_range=(0.01, 0.05), p=0.5)]
+
+
+def build_transforms(train: bool, size: int = INPUT_SIZE, noise_aug: bool = False) -> A.Compose:
     # Augment at cache resolution first (sharper zooms), then letterbox.
-    ops = (augmentations() if train else []) + letterbox(size)
+    ops = augmentations() if train else []
+    if train and noise_aug:
+        ops += noise_augmentation()
+    ops += letterbox(size)
     ops.append(A.Normalize(mean=IMAGENET_MEAN, std=IMAGENET_STD, max_pixel_value=255.0))
     return A.Compose(ops)
 
@@ -117,14 +127,18 @@ class SegDataset(Dataset):
 
     targets=("lesion",) for variant B (baseline); ("cavity","lesion") for variant C
     (two sigmoid channels, a pixel can be both).
+    enhance: preprocessing from oralseg.enhance, applied to every split, at cache resolution.
+    noise_aug: extra augmentation, ignored unless train=True.
     """
 
     def __init__(self, table: pd.DataFrame, cache: Path, train: bool,
-                 targets: tuple[str, ...] = ("lesion",), size: int = INPUT_SIZE):
+                 targets: tuple[str, ...] = ("lesion",), size: int = INPUT_SIZE,
+                 enhance: str = "none", noise_aug: bool = False):
         assert all(t in MASK_KINDS for t in targets)
         self.ids = table["image_id"].tolist()
         self.cache, self.targets = Path(cache), targets
-        self.tf = build_transforms(train, size)
+        self.enhance = None if enhance == "none" else METHODS[enhance]
+        self.tf = build_transforms(train, size, noise_aug)
 
     def __len__(self) -> int:
         return len(self.ids)
@@ -136,6 +150,8 @@ class SegDataset(Dataset):
         if bgr is None:
             raise FileNotFoundError(p["image"])
         img = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)  # OpenCV loads BGR (CLAUDE.md §5)
+        if self.enhance:
+            img = self.enhance(img)
         masks = []
         for t in self.targets:
             m = cv2.imread(str(p[t]), cv2.IMREAD_UNCHANGED)

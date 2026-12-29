@@ -5,6 +5,7 @@ runs unchanged on the demo data and on the real ulcer data.
 """
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -40,8 +41,9 @@ class Paths:
                 raise ValueError(f"{name}={p} is inside the repo; data must live outside it (CLAUDE.md §5).")
 
 
-def load_paths(config: str | Path = DEFAULT_CONFIG) -> Paths:
-    config = Path(config)
+def load_paths(config: str | Path | None = None) -> Paths:
+    """config, else $ORALSEG_PATHS (e.g. a synthetic test dataset), else configs/paths.yaml."""
+    config = Path(config or os.environ.get("ORALSEG_PATHS") or DEFAULT_CONFIG)
     if not config.exists():
         raise FileNotFoundError(f"{config} not found. Copy configs/paths.example.yaml to configs/paths.yaml.")
     cfg = yaml.safe_load(config.read_text())

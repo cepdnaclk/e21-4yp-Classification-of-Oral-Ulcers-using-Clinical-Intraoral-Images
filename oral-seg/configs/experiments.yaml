@@ -1,0 +1,31 @@
+# The comparison experiments (CLAUDE.md §8). Every experiment = baseline + EXACTLY ONE change;
+# oralseg.experiments enforces this. Run: python scripts/train_seg.py --exp SEG-02 --seed 1
+# Everything else (split, augmentation, input size, loss, optimiser, budget) is fixed in train_seg.py.
+# All settings are conventional, not tuned. Decide any change BEFORE seeing results.
+
+baseline:
+  arch: unet
+  encoder: resnet34       # ImageNet-pretrained
+  targets: [lesion]
+  enhance: none           # applied to train, val AND test images (preprocessing)
+  noise_aug: false        # training images only (augmentation)
+
+experiments:
+  SEG-01:  {change: {}, question: "Baseline (also three-variant B: lesion only)"}
+  SEG-02:  {change: {encoder: efficientnet-b3}, question: "Does a stronger encoder help?"}
+  SEG-03a: {change: {arch: deeplabv3plus}, question: "DeepLabV3+ instead of U-Net"}
+  SEG-03b: {change: {arch: deeplabv3}, question: "DeepLabV3 instead of U-Net (supervisor: V3 or V3+?)"}
+  # small_unet has no ImageNet weights, so 04a compares size AND pretraining together. Say so when reporting.
+  SEG-04a: {change: {arch: small_unet}, question: "Classical small U-Net, trained from scratch"}
+  SEG-04b: {change: {encoder: mobilenet_v2}, question: "Lightweight pretrained encoder"}
+  SEG-04c: {change: {encoder: efficientnet-b0}, question: "Lightweight pretrained encoder"}
+  SEG-05:  {change: {}, question: "Three-variant A: cavity first, then lesion",
+            blocked: "supervisor must decide: two-stage pipeline or attention (CLAUDE.md §10 item 3)"}
+  SEG-06:  {change: {targets: [cavity, lesion]}, question: "Three-variant C: both together (needs cavity annotations)"}
+  PRE-02:  {change: {enhance: clahe}, question: "Local contrast (CLAHE on lightness)"}
+  PRE-03:  {change: {enhance: sharpen}, question: "Sharpening (original + part of its high-pass)"}
+  PRE-04a: {change: {enhance: gaussian}, question: "Denoising, Gaussian"}
+  PRE-04b: {change: {enhance: median}, question: "Denoising, median"}
+  PRE-04c: {change: {enhance: bilateral}, question: "Denoising, bilateral"}
+  PRE-05:  {change: {noise_aug: true}, question: "Noise augmentation during training"}
+  PRE-06:  {change: {enhance: gamma}, question: "Brightness correction. EXTRA idea, not yet agreed by the group"}
