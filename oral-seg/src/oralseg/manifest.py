@@ -23,7 +23,7 @@ ALLOWED = {
     "level1_label": {"normal", "ulcer", "non_ulcer_lesion", "NA"},
     "level2_label": {"malignant", "traumatic", "skin_associated", "NA"},
     "label_source": {"histopathology", "clinical", "not_reported"},
-    "quality_flag": {"ok", "blur", "glare", "partial", "unchecked"},
+    "quality_flag": {"ok", "blur", "dark", "bright", "low_res", "glare", "partial", "unchecked"},
     # "external" = annotations made outside our project (e.g. the demo dataset authors)
     "annotation_status": {"none", "draft", "reviewed", "approved", "rejected", "external"},
     "split": {"train", "val", "test", ""},

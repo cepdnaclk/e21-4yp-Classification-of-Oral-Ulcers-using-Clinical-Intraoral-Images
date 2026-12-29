@@ -13,8 +13,10 @@ demo_piyarathne2024:
   review_note: >-
     N-226-01: is one 'lesion' actually the whole mouth? S-158-02: two cavity outlines?
 
-# real_ulcer_v1:            # fill in when the real data arrives (decide before splitting)
-#   category_col: level1_label
-#   split_label_col: ...    # e.g. level2_label for ulcer patients; decide with the group
-#   split_severity: [...]
-#   review_note: ""
+real_ulcer_v1:            # group release v1.0 (CLAUDE.md §2a)
+  category_col: level1_label
+  # NOT DECIDED (R6/R7). null on purpose: make_split.py and the other steps that read this
+  # block stop with an error until the clinician-approved labels exist.
+  split_label_col: level1_label
+  split_severity: null
+  review_note: ""

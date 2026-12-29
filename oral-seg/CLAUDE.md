@@ -142,7 +142,7 @@ now broken; v1.1 (diagnosis labels) may have to be built by a member who still h
 | R2 | Rebuild v1.0 from the raw data and verify it (checks below) | DONE 2026-12-28: all counts, the image-ID hash and the Phase 4 flag counts match the group's log. Output: /new-home/e21/e21442/fyp-dataprep/release/dataset_v1.0 (11 GB). My own check found no embedded metadata; the group's official 05b PASS is still PENDING (script missing), so do not share or upload the images yet. `FYP Data Copy` there linked to the originals (now deleted) |
 | R3 | Read the log: reused patient IDs, near-duplicates, diagnosis mapping (see below) | DONE 2026-12-28 |
 | R4 | Server setup for oral-seg: Linux venv, configs/paths.yaml | DONE 2026-12-29: use `/var/tmp/e21442-oral-seg/venv/bin/python` (local disk; the .venv on /new-home did not load torch within 90 s; rebuild from requirements.txt if lost). paths.yaml -> v1.0, outputs -> /new-home/e21/e21442/oral-seg-derived-real; annotations_json may be null until annotations arrive. check_setup OK (5,733 images, CUDA, 3 GPUs), 58 tests pass, small U-Net AMP step on GPU OK. Open: ask the admin for a group-only /scratch1 folder before R8 |
-| R5 | Adapter: v1.0 images.csv -> manifest (§7) + `real_ulcer_v1` block in datasets.yaml | not started |
+| R5 | Adapter: v1.0 images.csv -> manifest (§7) + `real_ulcer_v1` block in datasets.yaml | DONE 2026-12-29: scripts/build_manifest_real.py -> <derived_root>/manifest/manifest_v0.csv (5,733 images, 1,299 patients, 27 batches; re-compared with images.csv, 0 differences). Every image is include=False `awaiting_annotation` and level1/level2 = NA until R6/R8. `split_severity: null` blocks make_split until R7. All file names checked, only 100 random images opened: run `--check-all` once before R8 (~30 min on a busy disk; build_cache does not compare sizes). 15 patients appear in more than one batch |
 | R6 | Class labels approved by a clinician; count PATIENTS per class | not started |
 | R7 | Choose single split vs grouped CV (§10 item 10); freeze the patient-level split | not started |
 | R8 | Sample annotation export -> write and test the reader; cache images; preview PRE-02..04 | not started |
@@ -346,7 +346,7 @@ and dates and keeps no history).
 | label_source | histopathology / clinical |
 | width, height | original pixel dimensions |
 | device, capture_date | for confounding checks |
-| quality_flag | ok / blur / glare / partial |
+| quality_flag | ok / blur / dark / bright / low_res / glare / partial / unchecked |
 | duplicate_group | near-identical burst shots |
 | annotation_status | none / draft / reviewed / approved / rejected |
 | include, exclude_reason | excluded images keep a row and a reason |
