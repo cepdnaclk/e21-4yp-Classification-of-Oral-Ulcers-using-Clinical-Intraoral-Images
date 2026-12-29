@@ -5,7 +5,7 @@ dataset: demo_piyarathne2024   # development only; see CLAUDE.md §3
 
 raw:
   images_dir: ~/path/to/Images                    # untouched originals, read-only
-  annotations_json: ~/path/to/Annotation.json     # COCO polygons, all images
+  annotations_json: ~/path/to/Annotation.json     # COCO polygons, all images; null until annotations exist
   imagewise_csv: ~/path/to/Imagewise_Data.csv
   patientwise_csv: ~/path/to/Patientwise_Data.csv
 

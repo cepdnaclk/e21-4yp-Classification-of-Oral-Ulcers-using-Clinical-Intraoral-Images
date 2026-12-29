@@ -18,23 +18,25 @@ DEFAULT_CONFIG = REPO_ROOT / "configs" / "paths.yaml"
 class Paths:
     dataset: str
     images_dir: Path
-    annotations_json: Path
+    annotations_json: Path | None  # None until annotations exist
     imagewise_csv: Path
     patientwise_csv: Path
     derived_root: Path
 
-    def check(self) -> None:
-        """Fail loudly if raw inputs are missing or data would land inside the repo."""
-        missing = [
-            str(p)
-            for p in (self.images_dir, self.annotations_json, self.imagewise_csv, self.patientwise_csv)
-            if not p.exists()
-        ]
+    def check(self, need_annotations: bool = True) -> None:
+        """Fail loudly if raw inputs are missing or data would land inside the repo.
+
+        need_annotations=False: for steps that run before the annotations arrive.
+        """
+        if need_annotations and self.annotations_json is None:
+            raise FileNotFoundError("raw.annotations_json is not set in configs/paths.yaml; this step needs annotations.")
+        inputs = (self.images_dir, self.annotations_json, self.imagewise_csv, self.patientwise_csv)
+        missing = [str(p) for p in inputs if p is not None and not p.exists()]
         if missing:
             raise FileNotFoundError("Missing raw inputs:\n  " + "\n  ".join(missing))
         for name in ("images_dir", "annotations_json", "imagewise_csv", "patientwise_csv", "derived_root"):
             p = getattr(self, name)
-            if p.is_relative_to(REPO_ROOT):
+            if p is not None and p.is_relative_to(REPO_ROOT):
                 raise ValueError(f"{name}={p} is inside the repo; data must live outside it (CLAUDE.md §5).")
 
 
@@ -51,7 +53,7 @@ def load_paths(config: str | Path = DEFAULT_CONFIG) -> Paths:
     return Paths(
         dataset=cfg["dataset"],
         images_dir=p(raw["images_dir"]),
-        annotations_json=p(raw["annotations_json"]),
+        annotations_json=p(raw["annotations_json"]) if raw.get("annotations_json") else None,
         imagewise_csv=p(raw["imagewise_csv"]),
         patientwise_csv=p(raw["patientwise_csv"]),
         derived_root=p(cfg["derived_root"]),

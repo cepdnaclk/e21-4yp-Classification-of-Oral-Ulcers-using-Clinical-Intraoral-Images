@@ -19,12 +19,14 @@ def main() -> None:
 
     print(f"python {sys.version.split()[0]} | torch {torch.__version__} | smp {smp.__version__} | cv2 {cv2.__version__}")
     print(f"MPS available: {torch.backends.mps.is_available()}")
+    print(f"CUDA available: {torch.cuda.is_available()} ({torch.cuda.device_count()} GPUs, torch built for CUDA {torch.version.cuda})")
 
     paths = load_paths()
-    paths.check()
+    paths.check(need_annotations=False)
     n_img = sum(1 for f in paths.images_dir.iterdir() if f.suffix.lower() in {".jpg", ".jpeg", ".png"})
     print(f"dataset: {paths.dataset}")
     print(f"images:  {n_img} files in {paths.images_dir}")
+    print(f"annotations: {paths.annotations_json or 'not set yet'}")
     print(f"derived: {paths.derived_root} (created)")
     paths.derived_root.mkdir(parents=True, exist_ok=True)
 
